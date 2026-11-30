@@ -32,6 +32,35 @@ const ai = new GoogleGenAI({
   },
 });
 
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash'] as const;
+
+function isTransientGeminiError(error: any): boolean {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.code);
+  const message = String(error?.message || error || '');
+  return (
+    [429, 500, 502, 503, 504].includes(status) ||
+    /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|temporarily unavailable|overloaded/i.test(message)
+  );
+}
+
+async function generateWithModelFallback<T>(
+  generate: (model: string) => Promise<T>
+): Promise<{ result: T; model: string }> {
+  let lastError: any;
+  for (const model of GEMINI_MODELS) {
+    try {
+      return { result: await generate(model), model };
+    } catch (error) {
+      lastError = error;
+      if (!isTransientGeminiError(error) || model === GEMINI_MODELS[GEMINI_MODELS.length - 1]) {
+        throw error;
+      }
+      console.warn(`Gemini model ${model} is temporarily unavailable; trying the fallback model.`);
+    }
+  }
+  throw lastError;
+}
+
 // Helper: Parse JSON detections even if truncated mid-array
 function safeParseDetections(textOutput: string): any[] {
   const cleaned = textOutput.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -292,8 +321,8 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
       isTile: boolean,
       thinkingLevel: ThinkingLevel
     ) => {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { result: response } = await generateWithModelFallback((model) => ai.models.generateContent({
+        model,
         contents: {
           parts: [part, { text: promptText }],
         },
@@ -303,7 +332,7 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
           responseMimeType: 'application/json',
           responseSchema: schema,
         },
-      });
+      }));
 
       const rawDetections = safeParseDetections(response.text || '{}');
       return rawDetections.map((d: any) => ({
@@ -740,8 +769,8 @@ Requirements:
 - Stay strictly factual to the provided telemetry and visual frame.`,
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { result: response, model } = await generateWithModelFallback((model) => ai.models.generateContent({
+      model,
       contents: { parts },
       config: {
         systemInstruction:
@@ -750,7 +779,7 @@ Requirements:
         responseMimeType: 'application/json',
         responseSchema: analysisSchema,
       },
-    });
+    }));
 
     const rawText = (response.text || '{}').replace(/```json/gi, '').replace(/```/g, '').trim();
     const parsed = JSON.parse(rawText);
@@ -758,7 +787,7 @@ Requirements:
     return res.json({
       ...parsed,
       generatedAt: new Date().toISOString(),
-      model: 'gemini-4-hydrogen',
+      model,
     });
   } catch (error: any) {
     console.error('Error in /api/gemini/mission-analysis:', error);
@@ -858,8 +887,8 @@ RESPONSE RULES:
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
 
-    const stream = await ai.models.generateContentStream({
-      model: 'gemini-4-hydrogen',
+    const { result: stream } = await generateWithModelFallback((model) => ai.models.generateContentStream({
+      model,
       contents,
       config: {
         systemInstruction,
@@ -867,7 +896,7 @@ RESPONSE RULES:
           thinkingLevel: resolvedThinking,
         },
       },
-    });
+    }));
 
     for await (const chunk of stream) {
       const chunkText = chunk.text || '';
