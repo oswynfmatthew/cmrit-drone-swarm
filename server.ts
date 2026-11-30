@@ -32,7 +32,7 @@ const ai = new GoogleGenAI({
   },
 });
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash'] as const;
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] as const;
 
 function isTransientGeminiError(error: any): boolean {
   const status = Number(error?.status ?? error?.statusCode ?? error?.code);
@@ -628,6 +628,12 @@ function classifyGeminiError(error: any): { status: number; message: string } {
       status: 429,
       message:
         'Gemini API quota limit reached (429). Retry shortly or check quota/billing in Settings > Secrets.',
+    };
+  }
+  if (rawMsg.includes('UNAVAILABLE') || rawMsg.includes('high demand') || rawMsg.includes('503')) {
+    return {
+      status: 503,
+      message: 'Gemini is temporarily overloaded across the available models. Please try generating the report again shortly.',
     };
   }
   if (rawMsg.includes('NOT_FOUND') || rawMsg.includes('404')) {
