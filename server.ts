@@ -981,12 +981,18 @@ app.get('/api/health', (_req, res) => {
 });
 
 function configureProductionRoutes() {
-  // Serve Vite assets and SPA routes from the Express deployment as well as
-  // from a local production start. A RegExp route is compatible with Express 5.
-  const distPath = path.resolve(__dirname, 'dist');
-  app.use(express.static(distPath));
-  app.get(/.*/, (_req, res) => {
-    res.sendFile(path.join(distPath, 'index.html'));
+  // Vercel publishes /public assets through its CDN. This static middleware
+  // also makes the same build work with a local production server.
+  const publicPath = path.resolve(__dirname, 'public');
+  app.use(express.static(publicPath));
+  app.get(/^\/assets\//, (_req, res) => {
+    res.status(404).send('Asset not found');
+  });
+  app.get(/.*/, (req, res) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'API route not found.' });
+    }
+    res.sendFile(path.join(publicPath, 'index.html'));
   });
 }
 
