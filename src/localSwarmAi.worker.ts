@@ -18,6 +18,8 @@ async function getTransformers() {
 
 async function createGenerator() {
   const transformers = await getTransformers();
+  // Keep CPU fallback from monopolizing a laptop's processor.
+  transformers.env.backends.onnx.wasm.numThreads = 2;
   const options = { dtype: 'q4' };
 
   if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
