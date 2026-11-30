@@ -1,5 +1,4 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -904,6 +903,7 @@ async function startServer() {
 
   if (!isProduction) {
     // Vite middleware for development
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -925,7 +925,7 @@ async function startServer() {
 // Vercel imports this Express app through api/[...route].ts. Keep the local
 // Express + Vite development server for `npm run dev`, but do not bind a port
 // when the app is running as a Vercel Function.
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') {
   startServer();
 }
 
