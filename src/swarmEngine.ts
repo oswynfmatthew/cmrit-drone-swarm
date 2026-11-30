@@ -749,7 +749,6 @@ export function rebalanceSwarmCoverage(
     // Divide each contiguous failed-zone run into non-overlapping left/right strips.
     // This keeps each healthy drone on one predictable corridor and avoids cell-by-cell zig-zags.
     const splitColumn = Math.floor(((firstZone * 6) + ((lastZone + 1) * 6)) / 2);
-    const totalByDrone = new Map(peers.map((drone) => [drone.drone_id, 0]));
     for (const item of run) {
       const leftCells: Point[] = [];
       const rightCells: Point[] = [];
@@ -759,19 +758,14 @@ export function rebalanceSwarmCoverage(
       }
       if (peers.length === 1) {
         addSegment(item.task, peers[0], leftCells);
-        totalByDrone.set(peers[0].drone_id, (totalByDrone.get(peers[0].drone_id) || 0) + leftCells.length);
+        item.task.assigned_drone = peers[0].drone_id;
       } else {
         addSegment(item.task, peers[0], leftCells);
         addSegment(item.task, peers[1], rightCells);
-        totalByDrone.set(peers[0].drone_id, (totalByDrone.get(peers[0].drone_id) || 0) + leftCells.length);
-        totalByDrone.set(peers[1].drone_id, (totalByDrone.get(peers[1].drone_id) || 0) + rightCells.length);
+        item.task.assigned_drone =
+          leftCells.length >= rightCells.length ? peers[0].drone_id : peers[1].drone_id;
       }
       item.task.status = 'ACTIVE';
-      item.task.assigned_drone = peers.reduce((best, candidate) =>
-        (totalByDrone.get(candidate.drone_id) || 0) > (totalByDrone.get(best.drone_id) || 0)
-          ? candidate
-          : best
-      ).drone_id;
     }
   }
 
