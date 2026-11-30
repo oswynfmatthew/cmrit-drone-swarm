@@ -898,10 +898,18 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-async function startServer() {
-  const isProduction = process.env.NODE_ENV === 'production';
+function configureProductionRoutes() {
+  // Serve Vite assets and SPA routes from the Express deployment as well as
+  // from a local production start. A RegExp route is compatible with Express 5.
+  const distPath = path.resolve(__dirname, 'dist');
+  app.use(express.static(distPath));
+  app.get(/.*/, (_req, res) => {
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
 
-  if (!isProduction) {
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
     // Vite middleware for development
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -910,11 +918,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    // Serve static files in production
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
-    });
+    configureProductionRoutes();
   }
 
   app.listen(PORT, '0.0.0.0', () => {
@@ -922,10 +926,11 @@ async function startServer() {
   });
 }
 
-// Vercel imports this Express app through api/[...route].ts. Keep the local
-// Express + Vite development server for `npm run dev`, but do not bind a port
-// when the app is running as a Vercel Function.
-if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') {
+// Vercel runs the default-exported Express app as a function. Configure its
+// static frontend without binding a port; local commands still start a server.
+if (process.env.VERCEL) {
+  configureProductionRoutes();
+} else {
   startServer();
 }
 
