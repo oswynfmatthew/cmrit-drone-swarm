@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Target, MissionStatus, Drone, TargetType, TargetPriority } from '../types';
 import {
   Activity,
@@ -67,6 +67,7 @@ export const MissionOverviewView: React.FC<MissionOverviewViewProps> = ({
   const [formLabel, setFormLabel] = useState<string>('');
   const [formDescription, setFormDescription] = useState<string>('');
   const [filterType, setFilterType] = useState<string>('ALL');
+  const targetFormRef = useRef<HTMLFormElement | null>(null);
 
   const handleEditClick = (target: Target) => {
     setEditingTargetId(target.target_id);
@@ -76,6 +77,9 @@ export const MissionOverviewView: React.FC<MissionOverviewViewProps> = ({
     setFormY(target.y);
     setFormLabel(target.label || '');
     setFormDescription(target.description || '');
+    window.requestAnimationFrame(() => {
+      targetFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   };
 
   const handleCancelEdit = () => {
@@ -507,6 +511,7 @@ export const MissionOverviewView: React.FC<MissionOverviewViewProps> = ({
 
                     <div className="flex gap-2 mt-2">
                       <button
+                        type="button"
                         onClick={() => handleEditClick(target)}
                         className="flex-1 py-1 px-2 bg-[#14151c] hover:bg-red-600 text-zinc-200 hover:text-white border border-zinc-700 hover:border-red-500 rounded text-xs font-semibold transition flex items-center justify-center gap-1"
                       >
@@ -564,7 +569,7 @@ export const MissionOverviewView: React.FC<MissionOverviewViewProps> = ({
         </div>
 
         {/* Target Form (Add New or Edit Existing) */}
-        <form onSubmit={handleSaveTarget} className="bg-[#06070a] border border-zinc-800 rounded-xl p-5 space-y-4">
+        <form ref={targetFormRef} onSubmit={handleSaveTarget} className="bg-[#06070a] border border-zinc-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-mono font-bold uppercase text-zinc-300 flex items-center gap-2">
               <PlusCircle className="w-4 h-4 text-red-500" />
