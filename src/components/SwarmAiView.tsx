@@ -653,7 +653,7 @@ export const SwarmAiView: React.FC<SwarmAiViewProps> = ({
               {showVisualFrameInfo && (
                 <div className="px-3 py-2 rounded-xl bg-[#130d10] border border-red-800/50 text-[11px] text-zinc-300 flex items-start justify-between gap-2">
                   <span>
-                    <strong className="text-red-400">Free local chat:</strong> Your text and simulation telemetry are processed in this browser at no API cost. This lightweight model cannot inspect images or search the internet. The first message downloads the model once.
+                    <strong className="text-red-400">Free local chat:</strong> Your text and simulation telemetry are processed in this browser at no API cost. This lightweight model cannot inspect images or search the internet. The first chat downloads about 370 MB once.
                   </span>
                   <button
                     type="button"
