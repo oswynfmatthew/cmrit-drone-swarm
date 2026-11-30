@@ -548,10 +548,10 @@ export const SwarmAiView: React.FC<SwarmAiViewProps> = ({
                     <BrainCircuit className="w-6 h-6 text-red-500" />
                   </div>
                   <h3 className="text-xl font-extrabold text-white tracking-tight">
-                    What would you like to know about the swarm?
+                    Swarm AI chat is paused
                   </h3>
                   <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
-                    Ask general questions or ask about the current drone simulation. This free browser model is text-only, has no internet access, and can make mistakes.
+                    The previous chat model made this laptop freeze, so it has been disabled. This chat will not download or run a model on your device. A hosted AI service is needed to safely bring back general questions and answers.
                   </p>
                 </div>
 
@@ -653,7 +653,7 @@ export const SwarmAiView: React.FC<SwarmAiViewProps> = ({
               {showVisualFrameInfo && (
                 <div className="px-3 py-2 rounded-xl bg-[#130d10] border border-red-800/50 text-[11px] text-zinc-300 flex items-start justify-between gap-2">
                   <span>
-                    <strong className="text-red-400">Free local chat:</strong> Your text and simulation telemetry are processed in this browser at no API cost. This lightweight model cannot inspect images or search the internet. The first chat downloads about 370 MB once.
+                    <strong className="text-red-400">Chat paused for safety:</strong> The local model has been disabled because it made your laptop freeze. Sending a message will not download or start it. Restoring general AI chat requires a hosted AI service; some providers have limited free plans.
                   </span>
                   <button
                     type="button"
@@ -753,7 +753,7 @@ export const SwarmAiView: React.FC<SwarmAiViewProps> = ({
                         type="button"
                         onClick={() => setShowVisualFrameInfo(!showVisualFrameInfo)}
                         className="px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-[#14151c] text-zinc-400 hover:text-red-400 transition cursor-pointer"
-                        title="About free local chat"
+                        title="About paused AI chat"
                       >
                         <HelpCircle className="w-3.5 h-3.5" />
                       </button>
