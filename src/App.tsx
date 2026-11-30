@@ -67,7 +67,7 @@ const TARGET_SEARCH_OPTIONS: Array<{ type: TargetType; label: string }> = [
 
 const ALL_TARGET_SEARCH_TYPES = TARGET_SEARCH_OPTIONS.map(({ type }) => type);
 
-export const App: React.FC = () => {export const App: React.FC = () => {
+export const App: React.FC = () => {
   // Navigation View (defaults to 'gcs')
   const [viewMode, setViewMode] = useState<ViewMode>('gcs');
 
@@ -97,7 +97,7 @@ export const App: React.FC = () => {export const App: React.FC = () => {
   const [selectedTargetTypes, setSelectedTargetTypes] = useState<TargetType[]>(ALL_TARGET_SEARCH_TYPES);
   const selectedTargetTypesRef = useRef<Set<TargetType>>(new Set(ALL_TARGET_SEARCH_TYPES));
 
-  const [tasks, setTasks] = useState<Task[]>(() =>  const [tasks, setTasks] = useState<Task[]>(() =>
+  const [tasks, setTasks] = useState<Task[]>(() =>
     makeZoneTasks(GRID_W, GRID_H, 5, blockedRef.current)
   );
 
@@ -830,7 +830,7 @@ export const App: React.FC = () => {export const App: React.FC = () => {
   const selectedGcsTargets = Object.fromEntries(
     Object.entries(targets).filter(([, target]) => selectedTargetTypes.includes(target.type))
   ) as Record<string, Target>;
-  const selectedGcsTargetsFoundCount = Object.values(selectedGcsTargets).filter((target) => target.found).length;  const targetsTotalCount = Object.values(targets).length;
+  const selectedGcsTargetsFoundCount = Object.values(selectedGcsTargets).filter((target) => target.found).length;
   const activeDronesCount = Object.values(drones).filter((d) => d.healthy).length;
 
   const isPostScanAiEligible = missionStatus === 'COMPLETE';
