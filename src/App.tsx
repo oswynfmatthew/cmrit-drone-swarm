@@ -52,6 +52,21 @@ import { CALAMITY_SCENARIOS, calculateGeoCoordinates } from './satelliteAnalysis
 import { buildTelemetrySnapshot, encodeImageUrlToJpegDataUrl } from './utils/telemetrySnapshot';
 import { CheckCircle2, MapPin, Crosshair, ShieldAlert, Trash2 } from 'lucide-react';
 
+const TARGET_SEARCH_OPTIONS: Array<{ type: TargetType; label: string }> = [
+  { type: 'HUMAN', label: 'Humans' },
+  { type: 'ANIMAL', label: 'Animals' },
+  { type: 'VEHICLE', label: 'Vehicles / Cars' },
+  { type: 'BOAT', label: 'Boats' },
+  { type: 'BUILDING', label: 'Buildings' },
+  { type: 'BROKEN_DAM', label: 'Dam damage' },
+  { type: 'BROKEN_INFRASTRUCTURE', label: 'Infrastructure damage' },
+  { type: 'STRUCTURAL_CRACK', label: 'Structural cracks' },
+  { type: 'ANOMALY', label: 'Anomalies' },
+  { type: 'PLANT', label: 'Plants' },
+];
+
+const ALL_TARGET_SEARCH_TYPES = TARGET_SEARCH_OPTIONS.map(({ type }) => type);
+
 export const App: React.FC = () => {
   // Navigation View (defaults to 'gcs')
   const [viewMode, setViewMode] = useState<ViewMode>('gcs');
@@ -78,6 +93,9 @@ export const App: React.FC = () => {
     });
     return map;
   });
+
+  const [selectedTargetTypes, setSelectedTargetTypes] = useState<TargetType[]>(ALL_TARGET_SEARCH_TYPES);
+  const selectedTargetTypesRef = useRef<Set<TargetType>>(new Set(ALL_TARGET_SEARCH_TYPES));
 
   const [tasks, setTasks] = useState<Task[]>(() =>
     makeZoneTasks(GRID_W, GRID_H, 5, blockedRef.current)
@@ -740,7 +758,8 @@ export const App: React.FC = () => {
           darknessLevelRef.current,
           (msg) => {
             logEvent(msg);
-          }
+          },
+          selectedTargetTypesRef.current
         );
 
         // 5. Update task completion
@@ -748,7 +767,7 @@ export const App: React.FC = () => {
 
         // 5b. Zone sweep guarantee: Once an assigned zone sweep is 100% completed, verify any remaining targets in that zone
         for (const target of Object.values(currentTargets)) {
-          if (!target.found) {
+          if (!target.found && selectedTargetTypesRef.current.has(target.type)) {
             const targetCol = target.col !== undefined ? target.col : target.x;
             const targetZoneIndex = Math.max(0, Math.min(4, Math.floor(targetCol / 6)));
             const assignedTask = currentTasks.find((t) => t.task_id === `Z${targetZoneIndex + 1}`);
@@ -808,6 +827,10 @@ export const App: React.FC = () => {
 
   const targetsFoundCount = Object.values(targets).filter((t) => t.found).length;
   const targetsTotalCount = Object.values(targets).length;
+  const selectedGcsTargets = Object.fromEntries(
+    Object.entries(targets).filter(([, target]) => selectedTargetTypes.includes(target.type))
+  ) as Record<string, Target>;
+  const selectedGcsTargetsFoundCount = Object.values(selectedGcsTargets).filter((target) => target.found).length;
   const activeDronesCount = Object.values(drones).filter((d) => d.healthy).length;
 
   const isPostScanAiEligible = missionStatus === 'COMPLETE';
@@ -1028,6 +1051,38 @@ export const App: React.FC = () => {
         {/* TAB 1: GCS View (Tactical Map + Clean Sidebar without duplicate mission overview cards) */}
         {viewMode === 'gcs' && (
           <div className="space-y-6">
+            <section className="rounded-2xl border border-zinc-800 bg-[#0b0c10] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white">Target search selection</h2>
+                  <p className="mt-1 text-xs text-zinc-400">Only checked target types will be detected and highlighted. The drones still sweep the grid to maintain full area coverage.</p>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => { selectedTargetTypesRef.current = new Set(ALL_TARGET_SEARCH_TYPES); setSelectedTargetTypes(ALL_TARGET_SEARCH_TYPES); }} className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:border-red-500">Select all</button>
+                  <button type="button" onClick={() => { selectedTargetTypesRef.current = new Set(); setSelectedTargetTypes([]); }} className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 hover:border-red-500 hover:text-white">Clear</button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {TARGET_SEARCH_OPTIONS.map(({ type, label }) => (
+                  <label key={type} className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={selectedTargetTypes.includes(type)}
+                      onChange={(event) => {
+                        const next = event.target.checked
+                          ? [...selectedTargetTypes, type]
+                          : selectedTargetTypes.filter((selected) => selected !== type);
+                        selectedTargetTypesRef.current = new Set(next);
+                        setSelectedTargetTypes(next);
+                      }}
+                      className="h-4 w-4 accent-red-600"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <p className="text-[11px] text-zinc-500">{selectedTargetTypes.length} of {TARGET_SEARCH_OPTIONS.length} target types selected</p>
+            </section>
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               {/* Tactical Canvas (7 cols) */}
               <div className="xl:col-span-7 space-y-3">
@@ -1043,7 +1098,7 @@ export const App: React.FC = () => {
 
                 <SimulationCanvas
                   drones={drones}
-                  targets={targets}
+                  targets={selectedGcsTargets}
                   tasks={tasks}
                   blocked={blockedRef.current}
                   selectedDroneId={selectedDroneId}
@@ -1065,7 +1120,7 @@ export const App: React.FC = () => {
                 <PostScanAnalysisPanel
                   visible={isPostScanAiEligible}
                   sceneName={backgroundImageName}
-                  targetsFoundCount={targetsFoundCount}
+                  targetsFoundCount={selectedGcsTargetsFoundCount}
                   missionTime={missionTime}
                   analysis={postScanAnalysis}
                   isLoading={isGeneratingAnalysis}
@@ -1081,7 +1136,7 @@ export const App: React.FC = () => {
                   missionStatus={missionStatus}
                   events={events}
                   drones={drones}
-                  targets={targets}
+                  targets={selectedGcsTargets}
                   lastCommand={lastCommand}
                   speedMultiplier={speedMultiplier}
                   onSetSpeed={setSpeedMultiplier}
