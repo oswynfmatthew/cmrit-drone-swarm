@@ -50,7 +50,6 @@ import { TelemetryDrawer } from './components/TelemetryDrawer';
 import { ImageUploadModal } from './components/ImageUploadModal';
 import { CALAMITY_SCENARIOS, calculateGeoCoordinates } from './satelliteAnalysis';
 import { buildTelemetrySnapshot, encodeImageUrlToJpegDataUrl } from './utils/telemetrySnapshot';
-import { generateLocalSwarmReply } from './localSwarmAi';
 import { CheckCircle2, MapPin, Crosshair, ShieldAlert, Trash2 } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -910,54 +909,14 @@ export const App: React.FC = () => {
         includedVisualFrame: false,
       };
 
-      const priorHistory = swarmAiMessages
-        .filter((m) => !m.error && m.content.trim().length > 0)
-        .map((m) => ({
-          role: m.role === 'user' ? 'user' as const : 'assistant' as const,
-          content: m.content,
-        }));
-
       updateConversationMessages(convId, (prev) => [...prev, userMsg, assistantPlaceholder]);
       setIsSwarmAiStreaming(true);
 
       try {
-        const telemetrySnapshot = buildTelemetrySnapshot({
-          missionStatus: missionStatusRef.current,
-          missionTime: missionTimeRef.current,
-          areaCovered,
-          environment,
-          darknessLevel: darknessLevelRef.current,
-          backgroundImageName,
-          drones: dronesRef.current,
-          tasks: tasksRef.current,
-          targets: targetsRef.current,
-          events,
-        });
-
-        let accumulated = '';
-        if (attachedImages.length > 0) {
-          accumulated = 'I can answer text questions in free local mode, but I cannot view images. Please describe what is in the image and ask your question again.';
-          updateConversationMessages(convId, (prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
-          );
-          return;
-        }
-
-        await generateLocalSwarmReply({
-          prompt: userMsg.content,
-          history: priorHistory,
-          telemetry: telemetrySnapshot,
-          onStatus: (status) =>
-            updateConversationMessages(convId, (prev) =>
-              prev.map((m) => (m.id === assistantId && !m.content ? { ...m, content: status } : m))
-            ),
-          onToken: (text) => {
-            accumulated += text;
-            updateConversationMessages(convId, (prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
-            );
-          },
-        });
+        const response = 'Swarm AI is paused to protect your laptop. The previous version downloaded and ran a large AI model on this device, which can make it freeze. No local model will be started. To restore chat, it needs a hosted AI service; free plans have usage limits, and paid API credits are not required unless you choose a paid service.';
+        updateConversationMessages(convId, (prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, content: response } : m))
+        );
       } catch (err: any) {
         const message = err?.message || 'Swarm AI request failed.';
         updateConversationMessages(convId, (prev) =>
