@@ -8,6 +8,7 @@ import {
   MovingObstacle,
   Point,
   Target,
+  TargetType,
   Task,
 } from './types';
 
@@ -600,11 +601,6 @@ function getZoneIndexForTask(taskId: string): number {
   return Math.max(0, Math.min(4, Number(taskId.slice(1)) - 1));
 }
 
-function getDroneHomeCenterCol(droneId: string): number {
-  const idx = Math.max(0, Math.min(4, Number(droneId.slice(1)) - 1));
-  return idx * 6 + 2.5;
-}
-
 function orderSerpentineCells(cells: Point[], startX: number): Point[] {
   if (cells.length <= 1) return [...cells];
 
@@ -652,134 +648,147 @@ export function rebalanceSwarmCoverage(
   tasks: Task[],
   drones: Record<string, Drone>
 ): void {
-  const healthy = Object.values(drones).filter(
-    (d) => d.healthy && !['FAILED', 'LOW_BATTERY', 'RETURNING'].includes(d.status)
-  );
+  const healthy = Object.values(drones)
+    .filter((d) => d.healthy && !['FAILED', 'LOW_BATTERY', 'RETURNING'].includes(d.status))
+    .sort((a, b) => Number(a.drone_id.slice(1)) - Number(b.drone_id.slice(1)));
 
-  // Sync each task's progress & DONE status from actual visited cells first
   for (const task of tasks) {
     if (task.cells.length === 0) continue;
     const visited = getVisitedSet(task);
     task.progress = Math.min(task.cells.length, visited.size);
-    if (task.progress >= task.cells.length) {
-      task.status = 'DONE';
-    }
+    if (task.progress >= task.cells.length) task.status = 'DONE';
   }
 
   if (healthy.length === 0) {
-    for (const d of Object.values(drones)) {
-      d.sweep_cells = [];
-      d.task_queue = [];
-      if (!d.healthy) {
-        d.task_id = null;
-      }
+    for (const drone of Object.values(drones)) {
+      drone.sweep_cells = [];
+      drone.task_queue = [];
+      drone.task_id = null;
+      drone.path = [];
     }
     return;
   }
 
-  const assignedCellsByDrone = new Map<string, Point[]>();
+  type Segment = { taskId: string; cells: Point[] };
+  const segmentsByDrone = new Map<string, Segment[]>();
   const primaryTaskByDrone = new Map<string, string | null>();
   const queueByDrone = new Map<string, string[]>();
-
-  for (const d of healthy) {
-    assignedCellsByDrone.set(d.drone_id, []);
-    primaryTaskByDrone.set(d.drone_id, null);
-    queueByDrone.set(d.drone_id, []);
+  for (const drone of healthy) {
+    segmentsByDrone.set(drone.drone_id, []);
+    primaryTaskByDrone.set(drone.drone_id, null);
+    queueByDrone.set(drone.drone_id, []);
   }
 
-  const orphanedTasks: { task: Task; remaining: Point[] }[] = [];
-
-  // Pass 1: Keep every healthy home drone strictly locked onto its own home zone's remaining cells
-  for (const task of tasks) {
-    if (task.status === 'DONE' || task.cells.length === 0) continue;
-
-    const visited = getVisitedSet(task);
-    const remaining = task.cells.filter((c) => !visited.has(pointKey(c)));
-    if (remaining.length === 0) {
-      task.status = 'DONE';
-      task.progress = task.cells.length;
-      continue;
+  const addSegment = (task: Task, drone: Drone, cells: Point[]) => {
+    if (cells.length === 0) return;
+    segmentsByDrone.get(drone.drone_id)!.push({ taskId: task.task_id, cells });
+    const queue = queueByDrone.get(drone.drone_id)!;
+    if (!queue.includes(task.task_id)) queue.push(task.task_id);
+    if (!primaryTaskByDrone.get(drone.drone_id)) {
+      primaryTaskByDrone.set(drone.drone_id, task.task_id);
     }
+  };
 
-    const expectedDroneId = task.task_id.startsWith('Z') ? `D${task.task_id.slice(1)}` : null;
-    const homeDrone = expectedDroneId ? healthy.find((d) => d.drone_id === expectedDroneId) : undefined;
+  const pendingTasks = tasks
+    .filter((task) => task.cells.length > 0 && task.status !== 'DONE')
+    .sort((a, b) => getZoneIndexForTask(a.task_id) - getZoneIndexForTask(b.task_id));
+
+  let index = 0;
+  while (index < pendingTasks.length) {
+    const task = pendingTasks[index];
+    const homeDroneId = task.task_id.startsWith('Z') ? `D${task.task_id.slice(1)}` : null;
+    const homeDrone = homeDroneId ? healthy.find((drone) => drone.drone_id === homeDroneId) : undefined;
+    const remaining = task.cells.filter((cell) => !getVisitedSet(task).has(pointKey(cell)));
 
     if (homeDrone) {
       task.assigned_drone = homeDrone.drone_id;
       task.status = 'ACTIVE';
-      assignedCellsByDrone.get(homeDrone.drone_id)!.push(...remaining);
-      primaryTaskByDrone.set(homeDrone.drone_id, task.task_id);
-      queueByDrone.get(homeDrone.drone_id)!.push(task.task_id);
-    } else {
-      orphanedTasks.push({ task, remaining });
+      addSegment(task, homeDrone, remaining);
+      index += 1;
+      continue;
+    }
+
+    const run: Array<{ task: Task; remaining: Point[]; zoneIndex: number }> = [];
+    while (index < pendingTasks.length) {
+      const orphan = pendingTasks[index];
+      const orphanHomeId = orphan.task_id.startsWith('Z') ? `D${orphan.task_id.slice(1)}` : null;
+      if (orphanHomeId && healthy.some((drone) => drone.drone_id === orphanHomeId)) break;
+      run.push({
+        task: orphan,
+        remaining: orphan.cells.filter((cell) => !getVisitedSet(orphan).has(pointKey(cell))),
+        zoneIndex: getZoneIndexForTask(orphan.task_id),
+      });
+      index += 1;
+    }
+    if (run.length === 0) {
+      index += 1;
+      continue;
+    }
+
+    const firstZone = run[0].zoneIndex;
+    const lastZone = run[run.length - 1].zoneIndex;
+    const leftPeer = healthy
+      .filter((drone) => Number(drone.drone_id.slice(1)) - 1 < firstZone)
+      .sort((a, b) => Number(b.drone_id.slice(1)) - Number(a.drone_id.slice(1)))[0];
+    const rightPeer = healthy
+      .filter((drone) => Number(drone.drone_id.slice(1)) - 1 > lastZone)
+      .sort((a, b) => Number(a.drone_id.slice(1)) - Number(b.drone_id.slice(1)))[0];
+
+    let peers = leftPeer && rightPeer ? [leftPeer, rightPeer] : [leftPeer || rightPeer].filter(Boolean) as Drone[];
+    if (peers.length === 0) {
+      const middleZone = (firstZone + lastZone) / 2;
+      peers = [healthy.reduce((closest, candidate) => {
+        const candidateIndex = Number(candidate.drone_id.slice(1)) - 1;
+        const closestIndex = Number(closest.drone_id.slice(1)) - 1;
+        return Math.abs(candidateIndex - middleZone) < Math.abs(closestIndex - middleZone)
+          ? candidate
+          : closest;
+      })];
+    }
+
+    // Divide each contiguous failed-zone run into non-overlapping left/right strips.
+    // This keeps each healthy drone on one predictable corridor and avoids cell-by-cell zig-zags.
+    const splitColumn = Math.floor(((firstZone * 6) + ((lastZone + 1) * 6)) / 2);
+    const totalByDrone = new Map(peers.map((drone) => [drone.drone_id, 0]));
+    for (const item of run) {
+      const leftCells: Point[] = [];
+      const rightCells: Point[] = [];
+      for (const cell of item.remaining) {
+        if (peers.length === 1 || cell[0] < splitColumn) leftCells.push(cell);
+        else rightCells.push(cell);
+      }
+      if (peers.length === 1) {
+        addSegment(item.task, peers[0], leftCells);
+        totalByDrone.set(peers[0].drone_id, (totalByDrone.get(peers[0].drone_id) || 0) + leftCells.length);
+      } else {
+        addSegment(item.task, peers[0], leftCells);
+        addSegment(item.task, peers[1], rightCells);
+        totalByDrone.set(peers[0].drone_id, (totalByDrone.get(peers[0].drone_id) || 0) + leftCells.length);
+        totalByDrone.set(peers[1].drone_id, (totalByDrone.get(peers[1].drone_id) || 0) + rightCells.length);
+      }
+      item.task.status = 'ACTIVE';
+      item.task.assigned_drone = peers.reduce((best, candidate) =>
+        (totalByDrone.get(candidate.drone_id) || 0) > (totalByDrone.get(best.drone_id) || 0)
+          ? candidate
+          : best
+      ).drone_id;
     }
   }
 
-  // Pass 2: Immediately split every orphaned/failed drone zone across nearest healthy drones
-  for (const { task, remaining } of orphanedTasks) {
-    const shareCountByDrone = new Map<string, number>();
-    for (const d of healthy) shareCountByDrone.set(d.drone_id, 0);
-
-    for (const cell of remaining) {
-      const [cx] = cell;
-      let bestDrone = healthy[0];
-      let bestScore = Infinity;
-
-      for (const candidate of healthy) {
-        const currentLoad = assignedCellsByDrone.get(candidate.drone_id)!.length;
-        const colDist = Math.abs(cx - getDroneHomeCenterCol(candidate.drone_id));
-        const score = currentLoad * 0.14 + colDist;
-        if (score < bestScore) {
-          bestScore = score;
-          bestDrone = candidate;
-        }
-      }
-
-      assignedCellsByDrone.get(bestDrone.drone_id)!.push(cell);
-      shareCountByDrone.set(
-        bestDrone.drone_id,
-        (shareCountByDrone.get(bestDrone.drone_id) || 0) + 1
-      );
-    }
-
-    // Track primary compensating drone on the orphaned task for telemetry & UI
-    let topCompensator = healthy[0].drone_id;
-    let maxShared = -1;
-    for (const d of healthy) {
-      const count = shareCountByDrone.get(d.drone_id) || 0;
-      if (count > 0) {
-        const q = queueByDrone.get(d.drone_id)!;
-        if (!q.includes(task.task_id)) q.push(task.task_id);
-        if (!primaryTaskByDrone.get(d.drone_id)) {
-          primaryTaskByDrone.set(d.drone_id, task.task_id);
-        }
-      }
-      if (count > maxShared) {
-        maxShared = count;
-        topCompensator = d.drone_id;
-      }
-    }
-
-    task.assigned_drone = topCompensator;
-    task.status = 'ACTIVE';
-  }
-
-  // Pass 3: Build smooth serpentine sweep paths and update drone statuses
-  for (const d of healthy) {
-    const cells = assignedCellsByDrone.get(d.drone_id) || [];
-    const currentGridX = Math.floor(d.x / CELL);
-    d.sweep_cells = orderSerpentineCells(cells, currentGridX);
-    d.task_queue = queueByDrone.get(d.drone_id) || [];
-    d.task_id = primaryTaskByDrone.get(d.drone_id) || null;
-    d.path = [];
-
-    if (d.sweep_cells.length > 0) {
-      if (d.status !== 'PAUSED') {
-        d.status = 'SEARCHING';
-      }
+  for (const drone of healthy) {
+    const currentGridX = Math.floor(drone.x / CELL);
+    const segments = segmentsByDrone.get(drone.drone_id) || [];
+    drone.sweep_cells = segments.flatMap((segment) =>
+      orderSerpentineCells(segment.cells, currentGridX)
+    );
+    drone.task_queue = queueByDrone.get(drone.drone_id) || [];
+    drone.task_id = primaryTaskByDrone.get(drone.drone_id) || null;
+    drone.path = [];
+    if (drone.sweep_cells.length > 0) {
+      if (drone.status !== 'PAUSED') drone.status = 'SEARCHING';
     } else {
-      d.task_id = null;
-      d.status = 'COMPLETED';
+      drone.task_id = null;
+      drone.status = 'COMPLETED';
     }
   }
 }
@@ -1227,10 +1236,11 @@ export function detectTargetsWithSensorFusion(
   drones: Record<string, Drone>,
   cellSize: number,
   darknessLevel: number,
-  logEvent: (msg: string) => void
+  logEvent: (msg: string) => void,
+  selectedTypes?: ReadonlySet<TargetType>
 ): void {
   for (const target of Object.values(targets)) {
-    if (target.found) continue;
+    if (target.found || (selectedTypes && !selectedTypes.has(target.type))) continue;
 
     for (const drone of Object.values(drones)) {
       if (!drone.healthy) continue;
