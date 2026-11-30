@@ -51,7 +51,7 @@ export interface Target {
   discoveredAt?: number; // timestamp when discovered by drone
 }
 
-export interface GeminiVisionDetection {
+export interface OpenAIVisionDetection {
   id: string;
   type: 'human' | 'vehicle' | 'animal' | 'boat' | string;
   sub_type?: string;
@@ -63,13 +63,13 @@ export interface GeminiVisionDetection {
   description?: string;
 }
 
-export interface GeminiVisionResponse {
+export interface OpenAIVisionResponse {
   grid_dimensions: {
     cols: number;
     rows: number;
     total_cells: number;
   };
-  detections: GeminiVisionDetection[];
+  detections: OpenAIVisionDetection[];
 }
 
 export type TaskStatus = 'PENDING' | 'ACTIVE' | 'DONE';

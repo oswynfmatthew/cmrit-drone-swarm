@@ -151,7 +151,7 @@ export const PostScanAnalysisPanel: React.FC<PostScanAnalysisPanelProps> = ({
           <div className="py-6 flex items-center gap-3 text-xs text-red-400 font-mono">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             <span>
-              Correlating aerial frame pixels, {targetsFoundCount} target coordinates, and 5-drone telemetry via Gemini...
+              Correlating aerial frame pixels, {targetsFoundCount} target coordinates, and 5-drone telemetry via OpenAI...
             </span>
           </div>
         )}

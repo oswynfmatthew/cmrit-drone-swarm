@@ -661,7 +661,7 @@ export const SwarmAiView: React.FC<SwarmAiViewProps> = ({
                   <span>
                     <strong className="text-red-400">What Visual Frame does:</strong> When ON,
                     Swarm AI automatically attaches the current GCS aerial/satellite map image to
-                    your message so Gemini Vision can inspect roads, flooded areas, roofs, and damage
+                    your message so OpenAI Vision can inspect roads, flooded areas, roofs, and damage
                     directly alongside live drone telemetry. Turn OFF for faster text-only telemetry replies.
                   </span>
                   <button

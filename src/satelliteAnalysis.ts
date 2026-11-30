@@ -1496,15 +1496,15 @@ export interface VisionQuadrantTile {
   bounds: [number, number, number, number];
 }
 
-// Intelligent Automated Computer Vision & Gemini Vision Scanner for reconnaissance imagery
+// Intelligent Automated Computer Vision & OpenAI Vision Scanner for reconnaissance imagery
 // Analyzes the uploaded aerial/satellite image across the discrete 600-cell coordinate grid (30x20)
 // using parallel full-image + forensic submerged-vehicle + zoomed quadrant tile passes
-export async function detectTargetsWithGeminiVision(
+export async function detectTargetsWithOpenAIVision(
   imageData: string,
   tiles?: VisionQuadrantTile[]
 ): Promise<{ targets: Target[]; error?: string }> {
   try {
-    const response = await fetch('/api/gemini/detect-targets', {
+    const response = await fetch('/api/ai/detect-targets', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1516,7 +1516,7 @@ export async function detectTargetsWithGeminiVision(
     });
 
     if (!response.ok) {
-      let errMessage = `Gemini Vision API error (${response.status})`;
+      let errMessage = `OpenAI Vision API error (${response.status})`;
       try {
         const errJson = await response.json();
         if (errJson?.error) errMessage = errJson.error;
@@ -1524,7 +1524,7 @@ export async function detectTargetsWithGeminiVision(
         const errText = await response.text();
         if (errText) errMessage = errText;
       }
-      console.warn('Gemini Vision API returned status', response.status, errMessage);
+      console.warn('OpenAI Vision API returned status', response.status, errMessage);
       return { targets: [], error: errMessage };
     }
 
@@ -1591,7 +1591,7 @@ export async function detectTargetsWithGeminiVision(
       let priority: 'HIGH' | 'MEDIUM' | 'LOW' = 'HIGH';
       let labelText = formattedSub || 'Rooftop Survivor';
       let descText =
-        rawDesc || 'Stranded human detected via high-recall Gemini Vision SAR detector';
+        rawDesc || 'Stranded human detected via high-recall OpenAI Vision SAR detector';
 
       if (
         rawType.includes('boat') ||
@@ -1685,15 +1685,15 @@ export async function detectTargetsWithGeminiVision(
 
     return { targets };
   } catch (err: any) {
-    console.error('Failed to run Gemini Vision detection:', err);
+    console.error('Failed to run OpenAI Vision detection:', err);
     return {
       targets: [],
-      error: err?.message || 'Network error reaching Gemini Vision detection endpoint',
+      error: err?.message || 'Network error reaching OpenAI Vision detection endpoint',
     };
   }
 }
 
-// Main image analysis entry point: invokes high-recall Gemini Vision SAR detector
+// Main image analysis entry point: invokes high-recall OpenAI Vision SAR detector
 // with full-frame passes + 4 overlapping high-resolution quadrant crops
 export function analyzeUploadedImageForTargets(
   imgElement: HTMLImageElement,
@@ -1703,7 +1703,7 @@ export function analyzeUploadedImageForTargets(
   const W = imgElement.naturalWidth || imgElement.width || 960;
   const H = imgElement.naturalHeight || imgElement.height || 640;
 
-  // Convert img to dataURL for Gemini Vision ingestion if needed
+  // Convert img to dataURL for OpenAI Vision ingestion if needed
   let dataUrl = imgElement.src;
   if (!dataUrl.startsWith('data:')) {
     try {
@@ -1765,7 +1765,7 @@ export function analyzeUploadedImageForTargets(
     tiles = undefined;
   }
 
-  detectTargetsWithGeminiVision(dataUrl, tiles)
+  detectTargetsWithOpenAIVision(dataUrl, tiles)
     .then(({ targets, error }) => {
       if (error) {
         onError?.(error);
@@ -1773,7 +1773,7 @@ export function analyzeUploadedImageForTargets(
       onComplete(targets);
     })
     .catch((err) => {
-      onError?.(err?.message || 'Failed to analyze image with Gemini Vision.');
+      onError?.(err?.message || 'Failed to analyze image with OpenAI Vision.');
       onComplete([]);
     });
 }

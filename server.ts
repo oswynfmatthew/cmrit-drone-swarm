@@ -2,7 +2,6 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 if (fs.existsSync('.env') && typeof (process as any).loadEnvFile === 'function') {
   try {
@@ -22,43 +21,72 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Initialize Google GenAI SDK (server-side only)
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] as const;
-
-function isTransientGeminiError(error: any): boolean {
-  const status = Number(error?.status ?? error?.statusCode ?? error?.code);
-  const message = String(error?.message || error || '');
-  return (
-    [429, 500, 502, 503, 504].includes(status) ||
-    /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|temporarily unavailable|overloaded/i.test(message)
-  );
+function normalizeJsonSchema(schema: any): any {
+  const typeMap: Record<string, string> = {
+    OBJECT: 'object',
+    ARRAY: 'array',
+    STRING: 'string',
+    NUMBER: 'number',
+    INTEGER: 'integer',
+    BOOLEAN: 'boolean',
+  };
+  const normalized = { ...schema };
+  if (typeof normalized.type === 'string') {
+    normalized.type = typeMap[normalized.type] || normalized.type;
+  }
+  if (normalized.properties) {
+    normalized.properties = Object.fromEntries(
+      Object.entries(normalized.properties).map(([key, value]) => [key, normalizeJsonSchema(value)])
+    );
+    normalized.required = Object.keys(normalized.properties);
+    normalized.additionalProperties = false;
+  }
+  if (normalized.items) normalized.items = normalizeJsonSchema(normalized.items);
+  return normalized;
 }
 
-async function generateWithModelFallback<T>(
-  generate: (model: string) => Promise<T>
-): Promise<{ result: T; model: string }> {
-  let lastError: any;
-  for (const model of GEMINI_MODELS) {
-    try {
-      return { result: await generate(model), model };
-    } catch (error) {
-      lastError = error;
-      if (!isTransientGeminiError(error) || model === GEMINI_MODELS[GEMINI_MODELS.length - 1]) {
-        throw error;
-      }
-      console.warn(`Gemini model ${model} is temporarily unavailable; trying the fallback model.`);
-    }
+function inputImagePart(part: { inlineData: { mimeType: string; data: string } }) {
+  return {
+    type: 'input_image',
+    image_url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`,
+    detail: 'high',
+  };
+}
+
+function responseText(response: any): string {
+  const text = response?.output
+    ?.flatMap((item: any) => item.content || [])
+    ?.find((content: any) => content.type === 'output_text')?.text;
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new Error(response?.incomplete_details?.reason === 'max_output_tokens'
+      ? 'The AI response was too long. Please try again.'
+      : 'The AI returned an empty response. Please try again.');
   }
-  throw lastError;
+  return text;
+}
+
+async function openAIRequest(payload: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    const error: any = new Error('OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.');
+    error.status = 503;
+    throw error;
+  }
+  const response = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: OPENAI_MODEL, ...payload }),
+    signal,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error: any = new Error(data?.error?.message || `OpenAI API request failed (HTTP ${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
 }
 
 // Helper: Parse JSON detections even if truncated mid-array
@@ -101,7 +129,9 @@ async function runWithConcurrencyAndRetry<T>(
       } catch (err: any) {
         lastErr = err;
         const msg = String(err?.message || err || '');
+        const status = Number(err?.status ?? err?.statusCode);
         const isAuthOrConfig =
+          [400, 401, 403].includes(status) ||
           msg.includes('API_KEY_INVALID') ||
           msg.includes('API key not valid') ||
           msg.includes('PERMISSION_DENIED');
@@ -133,8 +163,8 @@ async function runWithConcurrencyAndRetry<T>(
   return results;
 }
 
-// Gemini Vision 600-cell SAR Target Detection Endpoint
-app.post('/api/gemini/detect-targets', async (req, res) => {
+// OpenAI Vision 600-cell SAR Target Detection Endpoint
+app.post('/api/ai/detect-targets', async (req, res) => {
   try {
     const { image, mimeType = 'image/jpeg', tiles } = req.body;
 
@@ -142,9 +172,9 @@ app.post('/api/gemini/detect-targets', async (req, res) => {
       return res.status(400).json({ error: 'Image data is required' });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!process.env.OPENAI_API_KEY) {
       return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.',
+        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
       });
     }
 
@@ -170,34 +200,34 @@ app.post('/api/gemini/detect-targets', async (req, res) => {
 
     // Lean native grounding schemas (deterministic col/row/cell_id computed server-side from box_2d)
     const allTargetsSchema = {
-      type: Type.OBJECT,
+      type: 'OBJECT',
       properties: {
         detections: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
               box_2d: {
-                type: Type.ARRAY,
-                items: { type: Type.INTEGER },
+                type: 'ARRAY',
+                items: { type: 'INTEGER' },
                 description: 'Tight bounding box [ymin, xmin, ymax, xmax] normalized 0 to 1000',
               },
               type: {
-                type: Type.STRING,
+                type: 'STRING',
                 enum: ['human', 'vehicle', 'boat', 'animal'],
                 description: 'Target class: human, vehicle, boat, or animal',
               },
               sub_type: {
-                type: Type.STRING,
+                type: 'STRING',
                 description:
                   'Specific category e.g. car, suv, sedan, van, pickup_truck, box_truck, submerged_car, rescue_boat, rooftop_survivor, water_person, livestock',
               },
               confidence: {
-                type: Type.NUMBER,
+                type: 'NUMBER',
                 description: 'Confidence score from 0.45 to 1.0',
               },
               description: {
-                type: Type.STRING,
+                type: 'STRING',
                 description: 'Short visual cue (3-8 words)',
               },
             },
@@ -209,35 +239,35 @@ app.post('/api/gemini/detect-targets', async (req, res) => {
     };
 
     const vehicleOnlySchema = {
-      type: Type.OBJECT,
+      type: 'OBJECT',
       properties: {
         detections: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
               box_2d: {
-                type: Type.ARRAY,
-                items: { type: Type.INTEGER },
+                type: 'ARRAY',
+                items: { type: 'INTEGER' },
                 description: 'Tight bounding box [ymin, xmin, ymax, xmax] normalized 0 to 1000',
               },
               type: {
-                type: Type.STRING,
+                type: 'STRING',
                 enum: ['vehicle', 'boat'],
                 description:
                   'Use "boat" for boats/rafts/dinghies and "vehicle" for all cars/trucks/vans/SUVs/buses',
               },
               sub_type: {
-                type: Type.STRING,
+                type: 'STRING',
                 description:
                   'Vehicle type: car, sedan, suv, pickup_truck, van, box_truck, bus, submerged_car, submerged_truck, or boat',
               },
               confidence: {
-                type: Type.NUMBER,
+                type: 'NUMBER',
                 description: 'Confidence score from 0.45 to 1.0',
               },
               description: {
-                type: Type.STRING,
+                type: 'STRING',
                 description: 'Short visual cue e.g. white sedan on road or half-submerged black car',
               },
             },
@@ -249,34 +279,34 @@ app.post('/api/gemini/detect-targets', async (req, res) => {
     };
 
     const livingOnlySchema = {
-      type: Type.OBJECT,
+      type: 'OBJECT',
       properties: {
         detections: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
               box_2d: {
-                type: Type.ARRAY,
-                items: { type: Type.INTEGER },
+                type: 'ARRAY',
+                items: { type: 'INTEGER' },
                 description: 'Tight bounding box [ymin, xmin, ymax, xmax] normalized 0 to 1000',
               },
               type: {
-                type: Type.STRING,
+                type: 'STRING',
                 enum: ['human', 'animal'],
                 description: 'Target class: human or animal',
               },
               sub_type: {
-                type: Type.STRING,
+                type: 'STRING',
                 description:
                   'rooftop_survivor, water_person, pedestrian, rescuer, livestock, dog, horse, or other',
               },
               confidence: {
-                type: Type.NUMBER,
+                type: 'NUMBER',
                 description: 'Confidence score from 0.50 to 1.0',
               },
               description: {
-                type: Type.STRING,
+                type: 'STRING',
                 description: 'Short visual cue (3-8 words)',
               },
             },
@@ -319,22 +349,26 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
       sourcePass: string,
       bounds: [number, number, number, number],
       isTile: boolean,
-      thinkingLevel: ThinkingLevel
+      _reasoningLevel: 'low' | 'medium' | 'high'
     ) => {
-      const { result: response } = await generateWithModelFallback((model) => ai.models.generateContent({
-        model,
-        contents: {
-          parts: [part, { text: promptText }],
+      const response = await openAIRequest({
+        input: [
+          { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
+          { role: 'user', content: [inputImagePart(part), { type: 'input_text', text: promptText }] },
+        ],
+        reasoning: { effort: _reasoningLevel },
+      max_output_tokens: 12000,
+        text: {
+          format: {
+            type: 'json_schema',
+            name: 'target_detections',
+            strict: true,
+            schema: normalizeJsonSchema(schema),
+          },
         },
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel },
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-        },
-      }));
+      });
 
-      const rawDetections = safeParseDetections(response.text || '{}');
+      const rawDetections = safeParseDetections(responseText(response));
       return rawDetections.map((d: any) => ({
         raw: d,
         sourcePass,
@@ -353,7 +387,7 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
           'full_vehicle',
           [0, 0, 1000, 1000],
           false,
-          ThinkingLevel.MEDIUM
+          'medium'
         ),
       () =>
         runVisionPass(
@@ -364,7 +398,7 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
           'full_all',
           [0, 0, 1000, 1000],
           false,
-          ThinkingLevel.LOW
+          'low'
         ),
     ];
 
@@ -389,7 +423,7 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
             `tile_vehicle_${tIdx}`,
             bounds,
             true,
-            ThinkingLevel.LOW
+            'low'
           )
         );
 
@@ -403,7 +437,7 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
             `tile_living_${tIdx}`,
             bounds,
             true,
-            ThinkingLevel.LOW
+            'low'
           )
         );
       }
@@ -589,10 +623,9 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
       passesFailed: rejected.length,
     });
   } catch (error: any) {
-    console.error('Error in /api/gemini/detect-targets:', error);
-    return res.status(500).json({
-      error: error.message || 'Failed to detect targets with Gemini Vision API',
-    });
+    console.error('Error in /api/ai/detect-targets:', error);
+    const classified = classifyOpenAIError(error);
+    return res.status(classified.status).json({ error: classified.message });
   }
 });
 
@@ -609,48 +642,33 @@ function parseSafeBase64Image(
   return { inlineData: { mimeType, data } };
 }
 
-function classifyGeminiError(error: any): { status: number; message: string } {
-  const rawMsg = String(error?.message || error || 'Gemini API request failed');
-  if (
-    rawMsg.includes('API_KEY_INVALID') ||
-    rawMsg.includes('API key not valid') ||
-    rawMsg.includes('PERMISSION_DENIED') ||
-    rawMsg.includes('403')
-  ) {
-    return {
-      status: 403,
-      message:
-        'Gemini API authorization failed. Please verify your GEMINI_API_KEY in Settings > Secrets.',
-    };
+function classifyOpenAIError(error: any): { status: number; message: string } {
+  const status = Number(error?.status);
+  const rawMsg = String(error?.message || error || 'OpenAI API request failed');
+  if (status === 503 || /not configured/i.test(rawMsg)) {
+    return { status: 503, message: rawMsg };
   }
-  if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-    return {
-      status: 429,
-      message:
-        'Gemini API quota limit reached (429). Retry shortly or check quota/billing in Settings > Secrets.',
-    };
+  if (status === 401 || status === 403) {
+    return { status, message: 'OpenAI rejected the API key. Check OPENAI_API_KEY in Vercel Environment Variables.' };
   }
-  if (rawMsg.includes('UNAVAILABLE') || rawMsg.includes('high demand') || rawMsg.includes('503')) {
-    return {
-      status: 503,
-      message: 'Gemini is temporarily overloaded across the available models. Please try generating the report again shortly.',
-    };
+  if (status === 429) {
+    return { status, message: 'OpenAI API rate limit or billing quota reached. Check your OpenAI API usage and billing, then retry.' };
   }
-  if (rawMsg.includes('NOT_FOUND') || rawMsg.includes('404')) {
-    return {
-      status: 404,
-      message: 'Requested Gemini model endpoint was not found. Please try again.',
-    };
+  if (status === 400) {
+    return { status, message: `OpenAI could not process this request: ${rawMsg}` };
   }
-  return { status: 500, message: rawMsg };
+  if (status >= 500) {
+    return { status: 503, message: 'OpenAI is temporarily unavailable. Please retry in a moment.' };
+  }
+  return { status: status || 500, message: rawMsg };
 }
 
 // Post-Scan Structured AI Mission Analysis Endpoint
-app.post('/api/gemini/mission-analysis', async (req, res) => {
+app.post('/api/ai/mission-analysis', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!process.env.OPENAI_API_KEY) {
       return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.',
+        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
       });
     }
 
@@ -662,37 +680,37 @@ app.post('/api/gemini/mission-analysis', async (req, res) => {
     const imagePart = parseSafeBase64Image(imageDataUrl);
 
     const analysisSchema = {
-      type: Type.OBJECT,
+      type: 'OBJECT',
       properties: {
         executiveSummary: {
-          type: Type.STRING,
+          type: 'STRING',
           description: 'Concise 3-4 sentence executive mission briefing summarizing scene damage, survivor locations, and swarm performance.',
         },
         severityRating: {
-          type: Type.STRING,
+          type: 'STRING',
           enum: ['CRITICAL', 'HIGH', 'MODERATE', 'LOW'],
         },
         operationalVerdict: {
-          type: Type.STRING,
+          type: 'STRING',
           description: 'Short 1-sentence tactical readiness headline.',
         },
         keyFindings: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: 'ARRAY',
+          items: { type: 'STRING' },
           description: '4 to 6 specific empirical insights grounded strictly in the observed targets and visual frame.',
         },
         zoneAssessments: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
-              zoneId: { type: Type.STRING },
-              droneId: { type: Type.STRING },
-              coveragePercent: { type: Type.NUMBER },
-              targetsDetected: { type: Type.INTEGER },
-              statusNote: { type: Type.STRING },
+              zoneId: { type: 'STRING' },
+              droneId: { type: 'STRING' },
+              coveragePercent: { type: 'NUMBER' },
+              targetsDetected: { type: 'INTEGER' },
+              statusNote: { type: 'STRING' },
               riskLevel: {
-                type: Type.STRING,
+                type: 'STRING',
                 enum: ['CRITICAL', 'HIGH', 'MODERATE', 'CLEAR'],
               },
             },
@@ -700,47 +718,47 @@ app.post('/api/gemini/mission-analysis', async (req, res) => {
           },
         },
         prioritizedExtractions: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
-              rank: { type: Type.INTEGER },
-              targetId: { type: Type.STRING },
-              targetType: { type: Type.STRING },
-              coordinates: { type: Type.STRING },
-              rationale: { type: Type.STRING },
-              recommendedAsset: { type: Type.STRING },
+              rank: { type: 'INTEGER' },
+              targetId: { type: 'STRING' },
+              targetType: { type: 'STRING' },
+              coordinates: { type: 'STRING' },
+              rationale: { type: 'STRING' },
+              recommendedAsset: { type: 'STRING' },
             },
             required: ['rank', 'targetId', 'targetType', 'coordinates', 'rationale', 'recommendedAsset'],
           },
           description: 'Top 5-8 highest-priority targets ordered for immediate rescue/response.',
         },
         actionPlan: {
-          type: Type.ARRAY,
+          type: 'ARRAY',
           items: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: {
-              step: { type: Type.INTEGER },
-              action: { type: Type.STRING },
-              howTo: { type: Type.STRING },
-              responsibleParty: { type: Type.STRING },
-              timing: { type: Type.STRING },
+              step: { type: 'INTEGER' },
+              action: { type: 'STRING' },
+              howTo: { type: 'STRING' },
+              responsibleParty: { type: 'STRING' },
+              timing: { type: 'STRING' },
             },
             required: ['step', 'action', 'howTo', 'responsibleParty', 'timing'],
           },
           description: 'Three to six ordered, concrete next steps. Each says what to do, how to do it, who should do it, and when. If no targets were detected, make the first steps about validating coverage and repeating or supplementing the scan; do not invent a rescue target.',
         },
         dispatchRecommendations: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: 'ARRAY',
+          items: { type: 'STRING' },
           description: '4 concrete actionable field commands for rescue boats, K9/SAR teams, engineering, and air support.',
         },
         swarmPerformanceAudit: {
-          type: Type.OBJECT,
+          type: 'OBJECT',
           properties: {
-            resilienceNote: { type: Type.STRING },
-            batteryAndRangeNote: { type: Type.STRING },
-            sensorFusionNote: { type: Type.STRING },
+            resilienceNote: { type: 'STRING' },
+            batteryAndRangeNote: { type: 'STRING' },
+            sensorFusionNote: { type: 'STRING' },
           },
           required: ['resilienceNote', 'batteryAndRangeNote', 'sensorFusionNote'],
         },
@@ -775,39 +793,50 @@ Requirements:
 - Stay strictly factual to the provided telemetry and visual frame.`,
     });
 
-    const { result: response, model } = await generateWithModelFallback((model) => ai.models.generateContent({
-      model,
-      contents: { parts },
-      config: {
-        systemInstruction:
-          'You are a Principal Autonomous Drone Swarm Tactical Commander and Search-and-Rescue Intelligence Analyst. Produce razor-sharp, evidence-grounded post-scan reports without filler or fabricated numbers.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: analysisSchema,
+    const response = await openAIRequest({
+      input: [
+        { role: 'system', content: [{ type: 'input_text', text: 'You are a Principal Autonomous Drone Swarm Tactical Commander and Search-and-Rescue Intelligence Analyst. Produce razor-sharp, evidence-grounded post-scan reports without filler or fabricated numbers.' }] },
+        {
+          role: 'user',
+          content: [
+            ...(imagePart ? [inputImagePart(imagePart)] : []),
+            { type: 'input_text', text: parts[parts.length - 1].text },
+          ],
+        },
+      ],
+      reasoning: { effort: 'high' },
+      max_output_tokens: 5000,
+      text: {
+        format: {
+          type: 'json_schema',
+          name: 'mission_analysis',
+          strict: true,
+          schema: normalizeJsonSchema(analysisSchema),
+        },
       },
-    }));
+    });
 
-    const rawText = (response.text || '{}').replace(/```json/gi, '').replace(/```/g, '').trim();
+    const rawText = responseText(response);
     const parsed = JSON.parse(rawText);
 
     return res.json({
       ...parsed,
       generatedAt: new Date().toISOString(),
-      model,
+      model: OPENAI_MODEL,
     });
   } catch (error: any) {
-    console.error('Error in /api/gemini/mission-analysis:', error);
-    const classified = classifyGeminiError(error);
+    console.error('Error in /api/ai/mission-analysis:', error);
+    const classified = classifyOpenAIError(error);
     return res.status(classified.status).json({ error: classified.message });
   }
 });
 
 // Sophisticated Streaming Swarm AI Intelligence Endpoint
-app.post('/api/gemini/swarm-chat', async (req, res) => {
+app.post('/api/ai/swarm-chat', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!process.env.OPENAI_API_KEY) {
       return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.',
+        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
       });
     }
 
@@ -825,11 +854,7 @@ app.post('/api/gemini/swarm-chat', async (req, res) => {
     }
 
     const resolvedThinking =
-      reasoningLevel === 'LOW'
-        ? ThinkingLevel.LOW
-        : reasoningLevel === 'MEDIUM'
-        ? ThinkingLevel.MEDIUM
-        : ThinkingLevel.HIGH;
+      reasoningLevel === 'LOW' ? 'low' : reasoningLevel === 'MEDIUM' ? 'medium' : 'high';
 
     const telemetryJson = telemetrySnapshot
       ? JSON.stringify(telemetrySnapshot, null, 2).slice(0, 48000)
@@ -858,64 +883,86 @@ RESPONSE RULES:
           .filter(
             (m: any) =>
               m &&
-              (m.role === 'user' || m.role === 'model') &&
+              (m.role === 'user' || m.role === 'assistant' || m.role === 'model') &&
               typeof m.text === 'string' &&
               m.text.trim().length > 0
           )
           .map((m: any) => ({
-            role: m.role as 'user' | 'model',
-            parts: [{ text: m.text.slice(0, 8000) }],
+            role: m.role === 'model' ? 'assistant' : m.role,
+            content: [{ type: 'input_text', text: m.text.slice(0, 8000) }],
           }))
       : [];
 
     const userParts: any[] = [];
     const visualFramePart = parseSafeBase64Image(imageDataUrl);
-    if (visualFramePart) userParts.push(visualFramePart);
+    if (visualFramePart) userParts.push(inputImagePart(visualFramePart));
 
     if (Array.isArray(attachedImages)) {
       for (const rawImg of attachedImages.slice(0, 4)) {
         const parsedImg = parseSafeBase64Image(rawImg);
-        if (parsedImg) userParts.push(parsedImg);
+        if (parsedImg) userParts.push(inputImagePart(parsedImg));
       }
     }
 
-    userParts.push({ text: message.trim().slice(0, 12000) });
+    userParts.push({ type: 'input_text', text: message.trim().slice(0, 12000) });
 
     const contents = [
+      { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
       ...safeHistory,
-      {
-        role: 'user' as const,
-        parts: userParts,
-      },
+      { role: 'user', content: userParts },
     ];
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
 
-    const { result: stream } = await generateWithModelFallback((model) => ai.models.generateContentStream({
-      model,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: {
-          thinkingLevel: resolvedThinking,
-        },
-      },
-    }));
-
-    for await (const chunk of stream) {
-      const chunkText = chunk.text || '';
-      if (chunkText) {
-        res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+    const apiKey = process.env.OPENAI_API_KEY;
+    const upstream = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: OPENAI_MODEL,
+        input: contents,
+        reasoning: { effort: resolvedThinking },
+        max_output_tokens: 4000,
+        stream: true,
+      }),
+    });
+    if (!upstream.ok || !upstream.body) {
+      const data = await upstream.json().catch(() => ({}));
+      const error: any = new Error(data?.error?.message || `OpenAI API request failed (HTTP ${upstream.status}).`);
+      error.status = upstream.status;
+      throw error;
+    }
+    const upstreamReader = upstream.body.getReader();
+    const streamDecoder = new TextDecoder();
+    let streamBuffer = '';
+    while (true) {
+      const { done, value } = await upstreamReader.read();
+      if (done) break;
+      streamBuffer += streamDecoder.decode(value, { stream: true });
+      const events = streamBuffer.split('\n\n');
+      streamBuffer = events.pop() || '';
+      for (const event of events) {
+        const dataLine = event.split('\n').find((line) => line.startsWith('data: '));
+        if (!dataLine) continue;
+        const rawData = dataLine.slice(6);
+        if (rawData === '[DONE]') continue;
+        const payload = JSON.parse(rawData);
+        if (payload.type === 'response.output_text.delta' && payload.delta) {
+          res.write(`data: ${JSON.stringify({ text: payload.delta })}\n\n`);
+        }
+        if (payload.type === 'response.failed' || payload.type === 'error') {
+          throw new Error(payload.error?.message || 'OpenAI streaming response failed.');
+        }
       }
     }
 
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     return res.end();
   } catch (error: any) {
-    console.error('Error in /api/gemini/swarm-chat:', error);
-    const classified = classifyGeminiError(error);
+    console.error('Error in /api/ai/swarm-chat:', error);
+    const classified = classifyOpenAIError(error);
     if (!res.headersSent) {
       return res.status(classified.status).json({ error: classified.message });
     }
@@ -928,7 +975,7 @@ RESPONSE RULES:
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
     timestamp: new Date().toISOString(),
   });
 });

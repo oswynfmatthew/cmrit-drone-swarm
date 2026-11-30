@@ -82,7 +82,7 @@ export const ImageUploadModal: React.FC<ImageUploadModalProps> = ({
       );
     };
     img.onerror = () => {
-      setScanError('Unable to load image for Gemini Vision analysis.');
+      setScanError('Unable to load image for OpenAI Vision analysis.');
       setAnalyzing(false);
     };
     img.src = url;
@@ -494,7 +494,7 @@ export const ImageUploadModal: React.FC<ImageUploadModalProps> = ({
                     onClick={() => previewUrl && runDetectionOnUrl(previewUrl)}
                     disabled={analyzing || !previewUrl}
                     className="px-2.5 py-1 bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/40 rounded-lg text-xs font-mono font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
-                    title="Scan image across 600-cell grid with Gemini Vision API"
+                    title="Scan image across 600-cell grid with OpenAI Vision API"
                   >
                     {analyzing ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />

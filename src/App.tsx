@@ -287,7 +287,7 @@ export const App: React.FC = () => {
     blockedRef.current = newBlocked;
     const newDrones = createDrones();
     
-    // Cleanly reset targets to initial undiscovered state (preserving custom/Gemini-scanned targets)
+    // Cleanly reset targets to initial undiscovered state (preserving custom/OpenAI-scanned targets)
     const newTargets: Record<string, Target> = {};
     if (backgroundImageUrl) {
       const existingList = Object.values(targetsRef.current);
@@ -834,7 +834,7 @@ export const App: React.FC = () => {
 
       const imageDataUrl = await encodeImageUrlToJpegDataUrl(backgroundImageUrl, 1024);
 
-      const response = await fetch('/api/gemini/mission-analysis', {
+      const response = await fetch('/api/ai/mission-analysis', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageDataUrl, telemetrySnapshot }),
@@ -846,7 +846,7 @@ export const App: React.FC = () => {
       }
 
       setPostScanAnalysis(data as PostScanAiAnalysis);
-      logEvent('GEMINI_POST_SCAN_AI_ANALYSIS_GENERATED');
+      logEvent('OPENAI_POST_SCAN_AI_ANALYSIS_GENERATED');
     } catch (err: any) {
       setAnalysisError(err?.message || 'Failed to generate AI analysis.');
     } finally {
@@ -939,7 +939,7 @@ export const App: React.FC = () => {
             ? await encodeImageUrlToJpegDataUrl(backgroundImageUrl, 1024)
             : null;
 
-        const response = await fetch('/api/gemini/swarm-chat', {
+        const response = await fetch('/api/ai/swarm-chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
