@@ -50,6 +50,7 @@ import { TelemetryDrawer } from './components/TelemetryDrawer';
 import { ImageUploadModal } from './components/ImageUploadModal';
 import { CALAMITY_SCENARIOS, calculateGeoCoordinates } from './satelliteAnalysis';
 import { buildTelemetrySnapshot, encodeImageUrlToJpegDataUrl } from './utils/telemetrySnapshot';
+import { generateLocalSwarmReply } from './localSwarmAi';
 import { CheckCircle2, MapPin, Crosshair, ShieldAlert, Trash2 } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -127,7 +128,6 @@ export const App: React.FC = () => {
   });
   const [isSwarmAiStreaming, setIsSwarmAiStreaming] = useState<boolean>(false);
   const [swarmAiReasoningLevel, setSwarmAiReasoningLevel] = useState<ReasoningLevel>('HIGH');
-  const [swarmAiIncludeVisualFrame, setSwarmAiIncludeVisualFrame] = useState<boolean>(true);
   const [swarmAiDraftPrompt, setSwarmAiDraftPrompt] = useState<string>('');
 
   const resolvedConversationId =
@@ -896,7 +896,7 @@ export const App: React.FC = () => {
         content: cleanPrompt || 'Analyze the uploaded image(s).',
         timestamp: new Date().toISOString(),
         reasoningLevel: swarmAiReasoningLevel,
-        includedVisualFrame: Boolean(backgroundImageUrl && swarmAiIncludeVisualFrame),
+        includedVisualFrame: false,
         uploadedImages: attachedImages.length > 0 ? attachedImages : undefined,
       };
 
@@ -907,14 +907,14 @@ export const App: React.FC = () => {
         content: '',
         timestamp: new Date().toISOString(),
         reasoningLevel: swarmAiReasoningLevel,
-        includedVisualFrame: Boolean(backgroundImageUrl && swarmAiIncludeVisualFrame),
+        includedVisualFrame: false,
       };
 
       const priorHistory = swarmAiMessages
         .filter((m) => !m.error && m.content.trim().length > 0)
         .map((m) => ({
-          role: m.role === 'user' ? 'user' : 'model',
-          text: m.content,
+          role: m.role === 'user' ? 'user' as const : 'assistant' as const,
+          content: m.content,
         }));
 
       updateConversationMessages(convId, (prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -934,71 +934,30 @@ export const App: React.FC = () => {
           events,
         });
 
-        const imageDataUrl =
-          backgroundImageUrl && swarmAiIncludeVisualFrame
-            ? await encodeImageUrlToJpegDataUrl(backgroundImageUrl, 1024)
-            : null;
-
-        const response = await fetch('/api/ai/swarm-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: userMsg.content,
-            history: priorHistory,
-            telemetrySnapshot,
-            imageDataUrl,
-            attachedImages,
-            reasoningLevel: swarmAiReasoningLevel,
-          }),
-        });
-
-        if (!response.ok) {
-          let errMsg = `Request failed with HTTP ${response.status}`;
-          try {
-            const errJson = await response.json();
-            if (errJson?.error) errMsg = errJson.error;
-          } catch {
-            // ignore non-json body
-          }
-          throw new Error(errMsg);
-        }
-
-        const reader = response.body?.getReader();
-        if (!reader) {
-          throw new Error('Streaming response body unavailable.');
-        }
-
-        const decoder = new TextDecoder();
-        let buffer = '';
         let accumulated = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          const eventsSplit = buffer.split('\n\n');
-          buffer = eventsSplit.pop() || '';
-
-          for (const rawEvent of eventsSplit) {
-            const dataLine = rawEvent
-              .split('\n')
-              .find((l) => l.startsWith('data: '));
-            if (!dataLine) continue;
-            const payloadStr = dataLine.slice(6).trim();
-            if (!payloadStr) continue;
-            const parsed = JSON.parse(payloadStr);
-            if (parsed.error) {
-              throw new Error(parsed.error);
-            }
-            if (parsed.text) {
-              accumulated += parsed.text;
-              updateConversationMessages(convId, (prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
-              );
-            }
-          }
+        if (attachedImages.length > 0) {
+          accumulated = 'I can answer text questions in free local mode, but I cannot view images. Please describe what is in the image and ask your question again.';
+          updateConversationMessages(convId, (prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
+          );
+          return;
         }
+
+        await generateLocalSwarmReply({
+          prompt: userMsg.content,
+          history: priorHistory,
+          telemetry: telemetrySnapshot,
+          onStatus: (status) =>
+            updateConversationMessages(convId, (prev) =>
+              prev.map((m) => (m.id === assistantId && !m.content ? { ...m, content: status } : m))
+            ),
+          onToken: (text) => {
+            accumulated += text;
+            updateConversationMessages(convId, (prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
+            );
+          },
+        });
       } catch (err: any) {
         const message = err?.message || 'Swarm AI request failed.';
         updateConversationMessages(convId, (prev) =>
@@ -1012,7 +971,6 @@ export const App: React.FC = () => {
       isSwarmAiStreaming,
       resolvedConversationId,
       swarmAiReasoningLevel,
-      swarmAiIncludeVisualFrame,
       swarmAiMessages,
       backgroundImageUrl,
       backgroundImageName,
@@ -1189,8 +1147,6 @@ export const App: React.FC = () => {
             isStreaming={isSwarmAiStreaming}
             reasoningLevel={swarmAiReasoningLevel}
             setReasoningLevel={setSwarmAiReasoningLevel}
-            includeVisualFrame={swarmAiIncludeVisualFrame}
-            setIncludeVisualFrame={setSwarmAiIncludeVisualFrame}
             draftPrompt={swarmAiDraftPrompt}
             setDraftPrompt={setSwarmAiDraftPrompt}
             onSendMessage={handleSendSwarmAiMessage}
