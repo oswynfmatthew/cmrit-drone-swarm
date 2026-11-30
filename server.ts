@@ -681,6 +681,21 @@ app.post('/api/gemini/mission-analysis', async (req, res) => {
           },
           description: 'Top 5-8 highest-priority targets ordered for immediate rescue/response.',
         },
+        actionPlan: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              step: { type: Type.INTEGER },
+              action: { type: Type.STRING },
+              howTo: { type: Type.STRING },
+              responsibleParty: { type: Type.STRING },
+              timing: { type: Type.STRING },
+            },
+            required: ['step', 'action', 'howTo', 'responsibleParty', 'timing'],
+          },
+          description: 'Three to six ordered, concrete next steps. Each says what to do, how to do it, who should do it, and when. If no targets were detected, make the first steps about validating coverage and repeating or supplementing the scan; do not invent a rescue target.',
+        },
         dispatchRecommendations: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
@@ -703,6 +718,7 @@ app.post('/api/gemini/mission-analysis', async (req, res) => {
         'keyFindings',
         'zoneAssessments',
         'prioritizedExtractions',
+        'actionPlan',
         'dispatchRecommendations',
         'swarmPerformanceAudit',
       ],
@@ -721,6 +737,7 @@ Requirements:
 - Cross-reference every zone Z1..Z5 (cols 0-5, 6-11, 12-17, 18-23, 24-29) and exact detected targets (humans, animals, vehicles, broken infrastructure/dam, structural cracks) with GPS & grid coordinates.
 - If any drone failed and surviving drones compensated across zones, explicitly evaluate that failover resilience.
 - Rank top priority targets (survivors & critical infrastructure hazards first) with concrete rescue assets (swift-water raft, helicopter hoist, structural USAR team, HazMat/engineering).
+- Finish with a numbered, operational action plan. For every step state the exact action, how to carry it out, the responsible team, and timing or trigger. Put the safest immediate action first. If no targets were detected, say no rescue target is confirmed and give practical steps to validate coverage, inspect the image, or repeat the scan before dispatching responders.
 - Stay strictly factual to the provided telemetry and visual frame.`,
     });
 
@@ -905,4 +922,11 @@ async function startServer() {
   });
 }
 
-startServer();
+// Vercel imports this Express app through api/[...route].ts. Keep the local
+// Express + Vite development server for `npm run dev`, but do not bind a port
+// when the app is running as a Vercel Function.
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;

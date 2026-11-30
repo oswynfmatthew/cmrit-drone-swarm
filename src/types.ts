@@ -249,6 +249,13 @@ export interface PostScanAiAnalysis {
     rationale: string;
     recommendedAsset: string;
   }>;
+  actionPlan: Array<{
+    step: number;
+    action: string;
+    howTo: string;
+    responsibleParty: string;
+    timing: string;
+  }>;
   dispatchRecommendations: string[];
   swarmPerformanceAudit: {
     resilienceNote: string;

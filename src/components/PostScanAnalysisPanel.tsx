@@ -40,7 +40,7 @@ export const PostScanAnalysisPanel: React.FC<PostScanAnalysisPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AnalysisSubTab>('brief');
 
-  // Strictly visible ONLY after scan is 100% COMPLETE and targets are found
+  // Visible after every completed scan, including scans with zero detections.
   if (!visible) {
     return null;
   }
@@ -140,9 +140,9 @@ export const PostScanAnalysisPanel: React.FC<PostScanAnalysisPanelProps> = ({
           <div className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-zinc-300">
             <p className="leading-relaxed max-w-2xl">
               Your full 30×20 zone sweep is complete with{' '}
-              <strong className="text-white tabular-nums">{targetsFoundCount} verified targets</strong>.
-              Generate a Gemini Vision & telemetry intelligence report covering severity triage, zone
-              failover performance, ranked extraction order, and dispatch recommendations.
+              <strong className="text-white tabular-nums">{targetsFoundCount} detected targets</strong>.
+              Generate a report with a grounded mission assessment and clear next steps. If no targets
+              were detected, it will focus on validating coverage and deciding how to continue the scan.
             </p>
           </div>
         )}
@@ -232,6 +232,30 @@ export const PostScanAnalysisPanel: React.FC<PostScanAnalysisPanelProps> = ({
                       </li>
                     ))}
                   </ul>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-zinc-800">
+                  <div className="text-xs font-semibold text-white">What to Do Next</div>
+                  <ol className="space-y-2">
+                    {analysis.actionPlan.map((step) => (
+                      <li
+                        key={step.step}
+                        className="p-3 rounded-lg bg-[#06070a] border border-zinc-800 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                          <span className="font-mono font-bold text-red-400 tabular-nums">
+                            {String(step.step).padStart(2, '0')}.
+                          </span>
+                          <span className="font-semibold text-white">{step.action}</span>
+                        </div>
+                        <p className="text-xs text-zinc-300 leading-relaxed">{step.howTo}</p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500">
+                          <span>Owner: {step.responsibleParty}</span>
+                          <span>When: {step.timing}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
                 </div>
               </div>
             )}

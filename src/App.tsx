@@ -94,7 +94,7 @@ export const App: React.FC = () => {
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1);
   const [selectedDroneId, setSelectedDroneId] = useState<string | null>(null);
 
-  // Post-Scan AI Analysis State (visible only after scan COMPLETE + targets found)
+  // Post-Scan AI Analysis State (available after every completed scan, including zero detections)
   const [postScanAnalysis, setPostScanAnalysis] = useState<PostScanAiAnalysis | null>(null);
   const [isGeneratingAnalysis, setIsGeneratingAnalysis] = useState<boolean>(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -811,7 +811,7 @@ export const App: React.FC = () => {
   const targetsTotalCount = Object.values(targets).length;
   const activeDronesCount = Object.values(drones).filter((d) => d.healthy).length;
 
-  const isPostScanAiEligible = missionStatus === 'COMPLETE' && targetsFoundCount > 0;
+  const isPostScanAiEligible = missionStatus === 'COMPLETE';
 
   const handleGeneratePostScanAnalysis = useCallback(async () => {
     if (isGeneratingAnalysis) return;
