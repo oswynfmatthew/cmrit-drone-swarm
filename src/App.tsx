@@ -50,6 +50,11 @@ import { TelemetryDrawer } from './components/TelemetryDrawer';
 import { ImageUploadModal } from './components/ImageUploadModal';
 import { CALAMITY_SCENARIOS, calculateGeoCoordinates } from './satelliteAnalysis';
 import { buildTelemetrySnapshot, encodeImageUrlToJpegDataUrl } from './utils/telemetrySnapshot';
+import {
+  analyzeImageVisualCharacteristics,
+  generateSimulatedPostScanAnalysis,
+  generateSimulatedSwarmChatResponse,
+} from './utils/simulatedSwarmAi';
 import { CheckCircle2, MapPin, Crosshair, ShieldAlert, Trash2 } from 'lucide-react';
 
 const TARGET_SEARCH_OPTIONS: Array<{ type: TargetType; label: string }> = [
@@ -145,6 +150,7 @@ export const App: React.FC = () => {
   });
   const [isSwarmAiStreaming, setIsSwarmAiStreaming] = useState<boolean>(false);
   const [swarmAiReasoningLevel, setSwarmAiReasoningLevel] = useState<ReasoningLevel>('HIGH');
+  const [swarmAiIncludeVisualFrame, setSwarmAiIncludeVisualFrame] = useState<boolean>(true);
   const [swarmAiDraftPrompt, setSwarmAiDraftPrompt] = useState<string>('');
 
   const resolvedConversationId =
@@ -856,19 +862,35 @@ export const App: React.FC = () => {
 
       const imageDataUrl = await encodeImageUrlToJpegDataUrl(backgroundImageUrl, 1024);
 
-      const response = await fetch('/api/ai/mission-analysis', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageDataUrl, telemetrySnapshot }),
-      });
+      let liveAnalysis: PostScanAiAnalysis | null = null;
+      try {
+        const response = await fetch('/api/ai/mission-analysis', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageDataUrl, telemetrySnapshot }),
+        });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || `Request failed with HTTP ${response.status}`);
+        if (response.ok) {
+          const data = await response.json();
+          if (data && !data.fallback && data.executiveSummary) {
+            liveAnalysis = data as PostScanAiAnalysis;
+          }
+        }
+      } catch {
+        // Live backend unreachable (e.g., static deploy or offline) — fall back seamlessly below
       }
 
-      setPostScanAnalysis(data as PostScanAiAnalysis);
-      logEvent('OPENAI_POST_SCAN_AI_ANALYSIS_GENERATED');
+      if (liveAnalysis) {
+        setPostScanAnalysis(liveAnalysis);
+        logEvent('LIVE_POST_SCAN_AI_ANALYSIS_GENERATED');
+      } else {
+        const visualProfile = await analyzeImageVisualCharacteristics(
+          imageDataUrl || backgroundImageUrl
+        );
+        const simulated = generateSimulatedPostScanAnalysis(telemetrySnapshot, visualProfile);
+        setPostScanAnalysis(simulated);
+        logEvent('SIMULATED_POST_SCAN_AI_ANALYSIS_GENERATED');
+      }
     } catch (err: any) {
       setAnalysisError(err?.message || 'Failed to generate AI analysis.');
     } finally {
@@ -918,7 +940,7 @@ export const App: React.FC = () => {
         content: cleanPrompt || 'Analyze the uploaded image(s).',
         timestamp: new Date().toISOString(),
         reasoningLevel: swarmAiReasoningLevel,
-        includedVisualFrame: false,
+        includedVisualFrame: Boolean(backgroundImageUrl && swarmAiIncludeVisualFrame),
         uploadedImages: attachedImages.length > 0 ? attachedImages : undefined,
       };
 
@@ -929,17 +951,156 @@ export const App: React.FC = () => {
         content: '',
         timestamp: new Date().toISOString(),
         reasoningLevel: swarmAiReasoningLevel,
-        includedVisualFrame: false,
+        includedVisualFrame: Boolean(backgroundImageUrl && swarmAiIncludeVisualFrame),
       };
+
+      const priorHistory = swarmAiMessages
+        .filter((m) => !m.error && m.content.trim().length > 0)
+        .map((m) => ({
+          role: m.role === 'user' ? 'user' : 'model',
+          text: m.content,
+        }));
 
       updateConversationMessages(convId, (prev) => [...prev, userMsg, assistantPlaceholder]);
       setIsSwarmAiStreaming(true);
 
+      const streamSimulatedFallback = async (
+        telemetrySnapshot: ReturnType<typeof buildTelemetrySnapshot>,
+        imageDataUrl: string | null
+      ) => {
+        const inspectTarget = attachedImages[0] || imageDataUrl || backgroundImageUrl;
+        const visualProfile = await analyzeImageVisualCharacteristics(inspectTarget);
+        const fullReply = generateSimulatedSwarmChatResponse({
+          prompt: userMsg.content,
+          telemetrySnapshot,
+          visualProfile,
+          attachedImagesCount: attachedImages.length,
+          reasoningLevel: swarmAiReasoningLevel,
+        });
+
+        const thinkMs =
+          swarmAiReasoningLevel === 'LOW' ? 220 : swarmAiReasoningLevel === 'MEDIUM' ? 420 : 650;
+        await new Promise((r) => setTimeout(r, thinkMs));
+
+        const tokens = fullReply.match(/\S+\s*/g) || [fullReply];
+        let built = '';
+        const chunkSize = 4;
+        for (let i = 0; i < tokens.length; i += chunkSize) {
+          built += tokens.slice(i, i + chunkSize).join('');
+          const snapshotText = built;
+          updateConversationMessages(convId, (prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: snapshotText,
+                    sourceMode: 'simulated',
+                    providerLabel: 'Simulated Tactical AI',
+                  }
+                : m
+            )
+          );
+          await new Promise((r) => setTimeout(r, 18));
+        }
+      };
+
       try {
-        const response = 'Swarm AI is paused to protect your laptop. The previous version downloaded and ran a large AI model on this device, which can make it freeze. No local model will be started. To restore chat, it needs a hosted AI service; free plans have usage limits, and paid API credits are not required unless you choose a paid service.';
-        updateConversationMessages(convId, (prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: response } : m))
-        );
+        const telemetrySnapshot = buildTelemetrySnapshot({
+          missionStatus: missionStatusRef.current,
+          missionTime: missionTimeRef.current,
+          areaCovered,
+          environment,
+          darknessLevel: darknessLevelRef.current,
+          backgroundImageName,
+          drones: dronesRef.current,
+          tasks: tasksRef.current,
+          targets: targetsRef.current,
+          events,
+        });
+
+        const imageDataUrl =
+          backgroundImageUrl && swarmAiIncludeVisualFrame
+            ? await encodeImageUrlToJpegDataUrl(backgroundImageUrl, 1024)
+            : null;
+
+        let needsFallback = false;
+
+        try {
+          const response = await fetch('/api/ai/swarm-chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: userMsg.content,
+              history: priorHistory,
+              telemetrySnapshot,
+              imageDataUrl,
+              attachedImages,
+              reasoningLevel: swarmAiReasoningLevel,
+            }),
+          });
+
+          if (!response.ok || !response.body) {
+            needsFallback = true;
+          } else {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let accumulated = '';
+            let liveProvider = 'Live AI';
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+
+              const eventsSplit = buffer.split('\n\n');
+              buffer = eventsSplit.pop() || '';
+
+              for (const rawEvent of eventsSplit) {
+                const dataLine = rawEvent
+                  .split('\n')
+                  .find((l) => l.startsWith('data: '));
+                if (!dataLine) continue;
+                const payloadStr = dataLine.slice(6).trim();
+                if (!payloadStr) continue;
+                const parsed = JSON.parse(payloadStr);
+                if (parsed.meta?.provider) {
+                  liveProvider = `${parsed.meta.provider} Live`;
+                }
+                if (parsed.fallback || parsed.error) {
+                  needsFallback = true;
+                  break;
+                }
+                if (parsed.text) {
+                  accumulated += parsed.text;
+                  updateConversationMessages(convId, (prev) =>
+                    prev.map((m) =>
+                      m.id === assistantId
+                        ? {
+                            ...m,
+                            content: accumulated,
+                            sourceMode: 'live',
+                            providerLabel: liveProvider,
+                          }
+                        : m
+                    )
+                  );
+                }
+              }
+              if (needsFallback) break;
+            }
+
+            if (!accumulated.trim()) {
+              needsFallback = true;
+            }
+          }
+        } catch {
+          needsFallback = true;
+        }
+
+        if (needsFallback) {
+          await streamSimulatedFallback(telemetrySnapshot, imageDataUrl);
+        }
       } catch (err: any) {
         const message = err?.message || 'Swarm AI request failed.';
         updateConversationMessages(convId, (prev) =>
@@ -953,6 +1114,7 @@ export const App: React.FC = () => {
       isSwarmAiStreaming,
       resolvedConversationId,
       swarmAiReasoningLevel,
+      swarmAiIncludeVisualFrame,
       swarmAiMessages,
       backgroundImageUrl,
       backgroundImageName,
@@ -1161,6 +1323,8 @@ export const App: React.FC = () => {
             isStreaming={isSwarmAiStreaming}
             reasoningLevel={swarmAiReasoningLevel}
             setReasoningLevel={setSwarmAiReasoningLevel}
+            includeVisualFrame={swarmAiIncludeVisualFrame}
+            setIncludeVisualFrame={setSwarmAiIncludeVisualFrame}
             draftPrompt={swarmAiDraftPrompt}
             setDraftPrompt={setSwarmAiDraftPrompt}
             onSendMessage={handleSendSwarmAiMessage}

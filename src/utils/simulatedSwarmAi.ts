@@ -600,6 +600,37 @@ export function generateSimulatedPostScanAnalysis(
       };
     });
 
+  const actionPlan: PostScanAiAnalysis['actionPlan'] = [
+    {
+      step: 1,
+      action:
+        humans.length > 0
+          ? `Dispatch primary rescue asset to ${prioritizedExtractions[0]?.targetId || 'top human target'}`
+          : 'Validate 100% grid coverage and visual imagery',
+      howTo:
+        humans.length > 0
+          ? `Route ${prioritizedExtractions[0]?.recommendedAsset || 'swift-water / hoist team'} to ${prioritizedExtractions[0]?.coordinates || 'highest-priority sector'} using RTK-GPS coordinates.`
+          : 'Inspect full 30x20 grid visual frame and confirm zero obstructed cells before stand-down.',
+      responsibleParty: humans.length > 0 ? 'Swift-Water / Aerial Hoist Team' : 'GCS Mission Commander',
+      timing: 'Immediate (T+0 min)',
+    },
+    {
+      step: 2,
+      action: `Isolate hazards and verify ${infra.length} structural / ${vehicles.length} vehicle targets`,
+      howTo:
+        'Mark flooded/submerged vehicles and damaged structures as no-go corridors for ground vehicles until engineering clearance.',
+      responsibleParty: 'USAR Structural & Traffic Control Unit',
+      timing: 'Within 10 minutes',
+    },
+    {
+      step: 3,
+      action: 'Maintain overwatch and mesh relay persistence',
+      howTo: `Keep ${healthyDrones.length} operational drone(s) (${avgBattery}% avg battery) linked via D3 mesh relay for post-dispatch confirmation.`,
+      responsibleParty: 'Autonomous Swarm Operator',
+      timing: 'Continuous until all extractions complete',
+    },
+  ];
+
   return {
     executiveSummary: `The ${healthyDrones.length}-drone reconnaissance swarm completed a ${mission.areaCoveredPercent}% sweep of "${mission.sceneName}" in ${mission.elapsedSeconds}s, identifying ${all.length} total targets (${humans.length} humans, ${vehicles.length} vehicles, ${boats.length} boats, ${animals.length} animals, ${infra.length} infrastructure hazards). Visual terrain analysis indicates ${visualProfile.dominantHazard.toLowerCase()}. ${failedDrones.length > 0 ? `Dynamic failover absorbed ${failedDrones.map((d) => d.droneId).join(', ')} without leaving uncovered cells.` : 'All 5 swarm corridors executed nominal zero-overlap lawnmower sweeps.'}`,
     severityRating,
@@ -613,6 +644,7 @@ export function generateSimulatedPostScanAnalysis(
     ],
     zoneAssessments,
     prioritizedExtractions,
+    actionPlan,
     dispatchRecommendations: [
       `Deploy immediate swift-water boats and aerial hoist assets to ${humans.length} confirmed human survivor coordinate(s), starting at ${prioritizedExtractions[0]?.coordinates || 'highest-density sector'}.`,
       `Establish USAR structural safety perimeter around ${infra.length} damaged building/infrastructure location(s) before ground entry.`,

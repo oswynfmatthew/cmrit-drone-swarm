@@ -274,6 +274,8 @@ export interface SwarmAiMessage {
   reasoningLevel?: ReasoningLevel;
   includedVisualFrame?: boolean;
   uploadedImages?: string[];
+  sourceMode?: 'live' | 'simulated';
+  providerLabel?: string;
   error?: string;
 }
 

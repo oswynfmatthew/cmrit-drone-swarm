@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 if (fs.existsSync('.env') && typeof (process as any).loadEnvFile === 'function') {
   try {
@@ -22,6 +23,20 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
 
 function normalizeJsonSchema(schema: any): any {
   const typeMap: Record<string, string> = {
@@ -163,7 +178,7 @@ async function runWithConcurrencyAndRetry<T>(
   return results;
 }
 
-// OpenAI Vision 600-cell SAR Target Detection Endpoint
+// OpenAI / Gemini Vision 600-cell SAR Target Detection Endpoint
 app.post('/api/ai/detect-targets', async (req, res) => {
   try {
     const { image, mimeType = 'image/jpeg', tiles } = req.body;
@@ -172,9 +187,12 @@ app.post('/api/ai/detect-targets', async (req, res) => {
       return res.status(400).json({ error: 'Image data is required' });
     }
 
-    if (!process.env.OPENAI_API_KEY) {
+    const hasOpenAi = Boolean(process.env.OPENAI_API_KEY?.trim());
+    const geminiClient = getGeminiClient();
+
+    if (!hasOpenAi && !geminiClient) {
       return res.status(503).json({
-        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
+        error: 'Neither OPENAI_API_KEY nor GEMINI_API_KEY is configured.',
       });
     }
 
@@ -351,24 +369,67 @@ Systematic street-by-street & yard-by-yard sweep (scan from top edge y=0 down to
       isTile: boolean,
       _reasoningLevel: 'low' | 'medium' | 'high'
     ) => {
-      const response = await openAIRequest({
-        input: [
-          { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
-          { role: 'user', content: [inputImagePart(part), { type: 'input_text', text: promptText }] },
-        ],
-        reasoning: { effort: _reasoningLevel },
-      max_output_tokens: 12000,
-        text: {
-          format: {
-            type: 'json_schema',
-            name: 'target_detections',
-            strict: true,
-            schema: normalizeJsonSchema(schema),
+      let rawText = '{}';
+      if (hasOpenAi) {
+        try {
+          const response = await openAIRequest({
+            input: [
+              { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
+              { role: 'user', content: [inputImagePart(part), { type: 'input_text', text: promptText }] },
+            ],
+            reasoning: { effort: _reasoningLevel },
+            max_output_tokens: 12000,
+            text: {
+              format: {
+                type: 'json_schema',
+                name: 'target_detections',
+                strict: true,
+                schema: normalizeJsonSchema(schema),
+              },
+            },
+          });
+          rawText = responseText(response);
+        } catch (oaErr) {
+          if (!geminiClient) throw oaErr;
+          const geminiThinking =
+            _reasoningLevel === 'low'
+              ? ThinkingLevel.LOW
+              : _reasoningLevel === 'medium'
+              ? ThinkingLevel.MEDIUM
+              : ThinkingLevel.HIGH;
+          const gemRes = await geminiClient.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: { parts: [part, { text: promptText }] },
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: geminiThinking },
+              responseMimeType: 'application/json',
+              responseSchema: schema,
+            },
+          });
+          rawText = gemRes.text || '{}';
+        }
+      } else if (geminiClient) {
+        const geminiThinking =
+          _reasoningLevel === 'low'
+            ? ThinkingLevel.LOW
+            : _reasoningLevel === 'medium'
+            ? ThinkingLevel.MEDIUM
+            : ThinkingLevel.HIGH;
+        const gemRes = await geminiClient.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: { parts: [part, { text: promptText }] },
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: geminiThinking },
+            responseMimeType: 'application/json',
+            responseSchema: schema,
           },
-        },
-      });
+        });
+        rawText = gemRes.text || '{}';
+      }
 
-      const rawDetections = safeParseDetections(responseText(response));
+      const rawDetections = safeParseDetections(rawText);
       return rawDetections.map((d: any) => ({
         raw: d,
         sourcePass,
@@ -663,15 +724,9 @@ function classifyOpenAIError(error: any): { status: number; message: string } {
   return { status: status || 500, message: rawMsg };
 }
 
-// Post-Scan Structured AI Mission Analysis Endpoint
+// Post-Scan Structured AI Mission Analysis Endpoint (OpenAI + Gemini + clean { fallback: true } signal)
 app.post('/api/ai/mission-analysis', async (req, res) => {
   try {
-    if (!process.env.OPENAI_API_KEY) {
-      return res.status(503).json({
-        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
-      });
-    }
-
     const { imageDataUrl, telemetrySnapshot } = req.body ?? {};
     if (!telemetrySnapshot || typeof telemetrySnapshot !== 'object') {
       return res.status(400).json({ error: 'telemetrySnapshot payload is required.' });
@@ -777,10 +832,7 @@ app.post('/api/ai/mission-analysis', async (req, res) => {
     };
 
     const telemetryText = JSON.stringify(telemetrySnapshot, null, 2).slice(0, 48000);
-    const parts: any[] = [];
-    if (imagePart) parts.push(imagePart);
-    parts.push({
-      text: `Perform a comprehensive post-scan Search & Rescue + Swarm Telemetry AI Analysis based strictly on this completed mission telemetry and aerial imagery.
+    const analysisPrompt = `Perform a comprehensive post-scan Search & Rescue + Swarm Telemetry AI Analysis based strictly on this completed mission telemetry and aerial imagery.
 
 TELEMETRY SNAPSHOT:
 ${telemetryText}
@@ -790,56 +842,102 @@ Requirements:
 - If any drone failed and surviving drones compensated across zones, explicitly evaluate that failover resilience.
 - Rank top priority targets (survivors & critical infrastructure hazards first) with concrete rescue assets (swift-water raft, helicopter hoist, structural USAR team, HazMat/engineering).
 - Finish with a numbered, operational action plan. For every step state the exact action, how to carry it out, the responsible team, and timing or trigger. Put the safest immediate action first. If no targets were detected, say no rescue target is confirmed and give practical steps to validate coverage, inspect the image, or repeat the scan before dispatching responders.
-- Stay strictly factual to the provided telemetry and visual frame.`,
-    });
+- Stay strictly factual to the provided telemetry and visual frame.`;
 
-    const response = await openAIRequest({
-      input: [
-        { role: 'system', content: [{ type: 'input_text', text: 'You are a Principal Autonomous Drone Swarm Tactical Commander and Search-and-Rescue Intelligence Analyst. Produce razor-sharp, evidence-grounded post-scan reports without filler or fabricated numbers.' }] },
-        {
-          role: 'user',
-          content: [
-            ...(imagePart ? [inputImagePart(imagePart)] : []),
-            { type: 'input_text', text: parts[parts.length - 1].text },
+    const systemPrompt =
+      'You are a Principal Autonomous Drone Swarm Tactical Commander and Search-and-Rescue Intelligence Analyst. Produce razor-sharp, evidence-grounded post-scan reports without filler or fabricated numbers.';
+
+    // 1. Try existing OpenAI Responses API helper if OPENAI_API_KEY is configured
+    if (process.env.OPENAI_API_KEY?.trim()) {
+      try {
+        const response = await openAIRequest({
+          input: [
+            { role: 'system', content: [{ type: 'input_text', text: systemPrompt }] },
+            {
+              role: 'user',
+              content: [
+                ...(imagePart ? [inputImagePart(imagePart)] : []),
+                { type: 'input_text', text: analysisPrompt },
+              ],
+            },
           ],
-        },
-      ],
-      reasoning: { effort: 'high' },
-      max_output_tokens: 5000,
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'mission_analysis',
-          strict: true,
-          schema: normalizeJsonSchema(analysisSchema),
-        },
-      },
-    });
+          reasoning: { effort: 'high' },
+          max_output_tokens: 5000,
+          text: {
+            format: {
+              type: 'json_schema',
+              name: 'mission_analysis',
+              strict: true,
+              schema: normalizeJsonSchema(analysisSchema),
+            },
+          },
+        });
 
-    const rawText = responseText(response);
-    const parsed = JSON.parse(rawText);
+        const rawText = responseText(response);
+        const parsed = JSON.parse(rawText);
 
+        return res.json({
+          ...parsed,
+          generatedAt: new Date().toISOString(),
+          model: OPENAI_MODEL,
+        });
+      } catch (oaErr: any) {
+        console.warn('OpenAI mission-analysis unavailable, checking Gemini / fallback:', oaErr?.message || oaErr);
+      }
+    }
+
+    // 2. Try Gemini API if GEMINI_API_KEY is configured
+    const geminiClient = getGeminiClient();
+    if (geminiClient) {
+      try {
+        const geminiParts: any[] = [];
+        if (imagePart) geminiParts.push(imagePart);
+        geminiParts.push({ text: analysisPrompt });
+
+        const gemSchema = {
+          ...analysisSchema,
+          type: Type.OBJECT,
+        };
+
+        const gemRes = await geminiClient.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: { parts: geminiParts },
+          config: {
+            systemInstruction: systemPrompt,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+            responseMimeType: 'application/json',
+            responseSchema: gemSchema as any,
+          },
+        });
+
+        const rawText = (gemRes.text || '{}').replace(/```json/gi, '').replace(/```/g, '').trim();
+        const parsed = JSON.parse(rawText);
+
+        return res.json({
+          ...parsed,
+          generatedAt: new Date().toISOString(),
+          model: GEMINI_MODEL,
+        });
+      } catch (gemErr: any) {
+        console.warn('Gemini mission-analysis unavailable, switching to simulated analysis:', gemErr?.message || gemErr);
+      }
+    }
+
+    // 3. Clean fallback signal when neither API key is configured or funded
     return res.json({
-      ...parsed,
-      generatedAt: new Date().toISOString(),
-      model: OPENAI_MODEL,
+      fallback: true,
+      reason: 'No funded OpenAI or Gemini API key available; activating client telemetry simulator.',
     });
   } catch (error: any) {
-    console.error('Error in /api/ai/mission-analysis:', error);
+    console.warn('Error in /api/ai/mission-analysis:', error?.message || error);
     const classified = classifyOpenAIError(error);
-    return res.status(classified.status).json({ error: classified.message });
+    return res.json({ fallback: true, reason: classified.message });
   }
 });
 
-// Sophisticated Streaming Swarm AI Intelligence Endpoint
+// Sophisticated Streaming Swarm AI Intelligence Endpoint (OpenAI + Gemini + clean { fallback: true } signal)
 app.post('/api/ai/swarm-chat', async (req, res) => {
   try {
-    if (!process.env.OPENAI_API_KEY) {
-      return res.status(503).json({
-        error: 'OpenAI API key is not configured. Add OPENAI_API_KEY to this Vercel project’s Environment Variables.',
-      });
-    }
-
     const {
       message,
       history = [],
@@ -877,96 +975,192 @@ RESPONSE RULES:
 2. Answer whatever the user asks cleanly, clearly, and thoroughly — from tactical rescue triage & dispatch to pathfinding math, avionics/SLAM diagnostics, mesh networking, hydro-bathymetry, or visual analysis of uploaded photos.
 3. Use clean Markdown formatting (headings, lists, compact tables, formulas) when helpful, without inventing fake sensor readings.`;
 
-    const safeHistory = Array.isArray(history)
-      ? history
-          .slice(-12)
-          .filter(
-            (m: any) =>
-              m &&
-              (m.role === 'user' || m.role === 'assistant' || m.role === 'model') &&
-              typeof m.text === 'string' &&
-              m.text.trim().length > 0
-          )
-          .map((m: any) => ({
-            role: m.role === 'model' ? 'assistant' : m.role,
-            content: [{ type: 'input_text', text: m.text.slice(0, 8000) }],
-          }))
-      : [];
-
-    const userParts: any[] = [];
     const visualFramePart = parseSafeBase64Image(imageDataUrl);
-    if (visualFramePart) userParts.push(inputImagePart(visualFramePart));
-
+    const parsedAttachments: Array<{ inlineData: { mimeType: string; data: string } }> = [];
     if (Array.isArray(attachedImages)) {
       for (const rawImg of attachedImages.slice(0, 4)) {
         const parsedImg = parseSafeBase64Image(rawImg);
-        if (parsedImg) userParts.push(inputImagePart(parsedImg));
+        if (parsedImg) parsedAttachments.push(parsedImg);
       }
     }
-
-    userParts.push({ type: 'input_text', text: message.trim().slice(0, 12000) });
-
-    const contents = [
-      { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
-      ...safeHistory,
-      { role: 'user', content: userParts },
-    ];
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
 
-    const apiKey = process.env.OPENAI_API_KEY;
-    const upstream = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: OPENAI_MODEL,
-        input: contents,
-        reasoning: { effort: resolvedThinking },
-        max_output_tokens: 4000,
-        stream: true,
-      }),
-    });
-    if (!upstream.ok || !upstream.body) {
-      const data = await upstream.json().catch(() => ({}));
-      const error: any = new Error(data?.error?.message || `OpenAI API request failed (HTTP ${upstream.status}).`);
-      error.status = upstream.status;
-      throw error;
-    }
-    const upstreamReader = upstream.body.getReader();
-    const streamDecoder = new TextDecoder();
-    let streamBuffer = '';
-    while (true) {
-      const { done, value } = await upstreamReader.read();
-      if (done) break;
-      streamBuffer += streamDecoder.decode(value, { stream: true });
-      const events = streamBuffer.split('\n\n');
-      streamBuffer = events.pop() || '';
-      for (const event of events) {
-        const dataLine = event.split('\n').find((line) => line.startsWith('data: '));
-        if (!dataLine) continue;
-        const rawData = dataLine.slice(6);
-        if (rawData === '[DONE]') continue;
-        const payload = JSON.parse(rawData);
-        if (payload.type === 'response.output_text.delta' && payload.delta) {
-          res.write(`data: ${JSON.stringify({ text: payload.delta })}\n\n`);
+    // 1. Try OpenAI Responses API streaming if OPENAI_API_KEY is configured
+    const apiKey = process.env.OPENAI_API_KEY?.trim();
+    if (apiKey) {
+      try {
+        const safeHistory = Array.isArray(history)
+          ? history
+              .slice(-12)
+              .filter(
+                (m: any) =>
+                  m &&
+                  (m.role === 'user' || m.role === 'assistant' || m.role === 'model') &&
+                  typeof m.text === 'string' &&
+                  m.text.trim().length > 0
+              )
+              .map((m: any) => ({
+                role: m.role === 'model' ? 'assistant' : m.role,
+                content: [{ type: 'input_text', text: m.text.slice(0, 8000) }],
+              }))
+          : [];
+
+        const userParts: any[] = [];
+        if (visualFramePart) userParts.push(inputImagePart(visualFramePart));
+        for (const att of parsedAttachments) {
+          userParts.push(inputImagePart(att));
         }
-        if (payload.type === 'response.failed' || payload.type === 'error') {
-          throw new Error(payload.error?.message || 'OpenAI streaming response failed.');
+        userParts.push({ type: 'input_text', text: message.trim().slice(0, 12000) });
+
+        const contents = [
+          { role: 'system', content: [{ type: 'input_text', text: systemInstruction }] },
+          ...safeHistory,
+          { role: 'user', content: userParts },
+        ];
+
+        const upstream = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: OPENAI_MODEL,
+            input: contents,
+            reasoning: { effort: resolvedThinking },
+            max_output_tokens: 4000,
+            stream: true,
+          }),
+        });
+        if (!upstream.ok || !upstream.body) {
+          const data = await upstream.json().catch(() => ({}));
+          const error: any = new Error(
+            data?.error?.message || `OpenAI API request failed (HTTP ${upstream.status}).`
+          );
+          error.status = upstream.status;
+          throw error;
         }
+
+        let emitted = false;
+        const upstreamReader = upstream.body.getReader();
+        const streamDecoder = new TextDecoder();
+        let streamBuffer = '';
+        while (true) {
+          const { done, value } = await upstreamReader.read();
+          if (done) break;
+          streamBuffer += streamDecoder.decode(value, { stream: true });
+          const events = streamBuffer.split('\n\n');
+          streamBuffer = events.pop() || '';
+          for (const event of events) {
+            const dataLine = event.split('\n').find((line) => line.startsWith('data: '));
+            if (!dataLine) continue;
+            const rawData = dataLine.slice(6);
+            if (rawData === '[DONE]') continue;
+            const payload = JSON.parse(rawData);
+            if (payload.type === 'response.output_text.delta' && payload.delta) {
+              if (!emitted) {
+                res.write(`data: ${JSON.stringify({ meta: { sourceMode: 'live', provider: 'OpenAI' } })}\n\n`);
+                emitted = true;
+              }
+              res.write(`data: ${JSON.stringify({ text: payload.delta })}\n\n`);
+            }
+            if (payload.type === 'response.failed' || payload.type === 'error') {
+              throw new Error(payload.error?.message || 'OpenAI streaming response failed.');
+            }
+          }
+        }
+
+        if (emitted) {
+          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          return res.end();
+        }
+      } catch (oaErr: any) {
+        console.warn('OpenAI swarm-chat unavailable, checking Gemini / fallback:', oaErr?.message || oaErr);
       }
     }
 
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    // 2. Try Gemini API streaming if GEMINI_API_KEY is configured
+    const geminiClient = getGeminiClient();
+    if (geminiClient) {
+      try {
+        const geminiThinking =
+          reasoningLevel === 'LOW'
+            ? ThinkingLevel.LOW
+            : reasoningLevel === 'MEDIUM'
+            ? ThinkingLevel.MEDIUM
+            : ThinkingLevel.HIGH;
+
+        const safeHistory = Array.isArray(history)
+          ? history
+              .slice(-12)
+              .filter(
+                (m: any) =>
+                  m &&
+                  (m.role === 'user' || m.role === 'model' || m.role === 'assistant') &&
+                  typeof m.text === 'string' &&
+                  m.text.trim().length > 0
+              )
+              .map((m: any) => ({
+                role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
+                parts: [{ text: m.text.slice(0, 8000) }],
+              }))
+          : [];
+
+        const geminiUserParts: any[] = [];
+        if (visualFramePart) geminiUserParts.push(visualFramePart);
+        for (const att of parsedAttachments) {
+          geminiUserParts.push(att);
+        }
+        geminiUserParts.push({ text: message.trim().slice(0, 12000) });
+
+        const stream = await geminiClient.models.generateContentStream({
+          model: GEMINI_MODEL,
+          contents: [
+            ...safeHistory,
+            { role: 'user' as const, parts: geminiUserParts },
+          ],
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: geminiThinking },
+          },
+        });
+
+        let emitted = false;
+        for await (const chunk of stream) {
+          const chunkText = chunk.text || '';
+          if (chunkText) {
+            if (!emitted) {
+              res.write(`data: ${JSON.stringify({ meta: { sourceMode: 'live', provider: 'Gemini' } })}\n\n`);
+              emitted = true;
+            }
+            res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+          }
+        }
+
+        if (emitted) {
+          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          return res.end();
+        }
+      } catch (gemErr: any) {
+        console.warn('Gemini swarm-chat unavailable, switching to simulated response:', gemErr?.message || gemErr);
+      }
+    }
+
+    // 3. Clean fallback signal so frontend streams Simulated Tactical AI without errors
+    res.write(
+      `data: ${JSON.stringify({
+        fallback: true,
+        reason: 'Live AI key unconfigured or out of credits; running telemetry-grounded simulation.',
+      })}\n\n`
+    );
     return res.end();
   } catch (error: any) {
-    console.error('Error in /api/ai/swarm-chat:', error);
+    console.warn('Error in /api/ai/swarm-chat:', error?.message || error);
     const classified = classifyOpenAIError(error);
     if (!res.headersSent) {
-      return res.status(classified.status).json({ error: classified.message });
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     }
-    res.write(`data: ${JSON.stringify({ error: classified.message })}\n\n`);
+    res.write(`data: ${JSON.stringify({ fallback: true, reason: classified.message })}\n\n`);
     return res.end();
   }
 });
@@ -975,7 +1169,8 @@ RESPONSE RULES:
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
-    openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
+    openaiConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     timestamp: new Date().toISOString(),
   });
 });
